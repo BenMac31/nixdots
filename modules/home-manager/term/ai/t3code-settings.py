@@ -5,14 +5,20 @@ declares (driver plus the config keys we set, leaving every other key alone)
 and writes it back only when something actually changed.
 """
 
+import argparse
 import json
 import os
-import sys
 import tempfile
+from pathlib import Path
 
-path, patch_path = sys.argv[1], sys.argv[2]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("path")
+parser.add_argument("patch_path")
+parser.add_argument("--pool-antigravity", action="store_true")
+args = parser.parse_args()
+path = args.path
 
-with open(patch_path) as stream:
+with open(args.patch_path) as stream:
     patch = json.load(stream)
 
 try:
@@ -26,7 +32,10 @@ instances = settings.setdefault("providerInstances", {})
 for instance_id, wanted in patch.get("providerInstances", {}).items():
     instance = instances.setdefault(instance_id, {})
     config = instance.setdefault("config", {})
-    for key, value in {"driver": wanted["driver"]}.items():
+    for key in ("driver", "enabled"):
+        if key not in wanted:
+            continue
+        value = wanted[key]
         if instance.get(key) != value:
             instance[key] = value
             changed = True
@@ -35,12 +44,27 @@ for instance_id, wanted in patch.get("providerInstances", {}).items():
             config[key] = value
             changed = True
 
-if not changed:
-    sys.exit(0)
+if args.pool_antigravity:
+    config = instances["antigravity"]["config"]
+    if not config.get("apiKey"):
+        # T3 imports an inline value from its mode-0600 settings file into its
+        # secret store. Leave its saved secret marker intact on later activations.
+        key = os.environ.get("GRAPHIDE_POOL_KEY", "").strip()
+        if not key:
+            config_home = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+            key_file = os.environ.get("GRAPHIDE_POOL_KEY_FILE") or Path(config_home) / "graphide/pool-key"
+            try:
+                key = Path(key_file).read_text().strip()
+            except (FileNotFoundError, PermissionError):
+                pass
+        if key:
+            config["apiKey"] = key
+            changed = True
 
-os.makedirs(os.path.dirname(path), exist_ok=True)
-fd, temporary = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".settings-")
-with os.fdopen(fd, "w") as stream:
-    json.dump(settings, stream, indent=2)
-    stream.write("\n")
-os.replace(temporary, path)
+if changed:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".settings-")
+    with os.fdopen(fd, "w") as stream:
+        json.dump(settings, stream, indent=2)
+        stream.write("\n")
+    os.replace(temporary, path)

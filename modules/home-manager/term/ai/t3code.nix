@@ -16,12 +16,8 @@ let
   # editor mode and trusted workspaces a session saved still apply, and a plain
   # `agy` outside T3 keeps using its own sign-in.
   #
-  # `agy acp`, which is how T3 drives it, reads --settings too: with this
-  # wrapper an ACP session needs no `authenticate` call and answers from the
-  # pool. Only the models the pool serves answer; agy drops a model's effort
-  # suffix before sending it, so Gemini 4 Neon (High) arrives as gemini-4-neon
-  # and works, while Gemini 3.8 Flash (Low) arrives as gemini-3.8-flash, which
-  # the pool does not carry, and the turn fails with "unknown provider".
+  # T3's ACP profile also needs Gemini API-key auth. Its default Google
+  # sign-in makes session/new require OAuth even with these CLI overrides.
   agy = pkgs.writeShellScriptBin "t3code-agy" ''
     key="''${GRAPHIDE_POOL_KEY:-}"
     file="''${GRAPHIDE_POOL_KEY_FILE:-''${XDG_CONFIG_HOME:-$HOME/.config}/graphide/pool-key}"
@@ -39,6 +35,8 @@ let
     export GRAPHIDE_POOL_ACTIVE=1
     exec ${lib.getExe antigravity} --settings '{"modelProvider":"gemini"}' "$@"
   '';
+  # T3 validates the executable basename before probing the CLI.
+  agyProviderPath = "${config.home.homeDirectory}/.t3/bin/antigravity/agy";
   cfg = config.ai.t3code;
   # T3 owns settings.json at runtime, so Nix folds these in on activation
   # rather than writing the whole file. Codex is left out: it already reaches
@@ -53,9 +51,10 @@ let
     // lib.optionalAttrs cfg.antigravity {
       antigravity = {
         driver = "antigravity";
+        enabled = true;
         config = {
-          enabled = true;
-          binaryPath = lib.getExe (if pool.enable then agy else antigravity);
+          binaryPath = if pool.enable then agyProviderPath else lib.getExe antigravity;
+          authMethod = if pool.enable then "gemini-api-key" else "oauth-personal";
         };
       };
     };
@@ -83,9 +82,8 @@ in
 
           With `services.ai-pool.enable`, T3 gets agy through the pool
           (`t3code-agy`), so it needs no sign-in of its own and draws on the
-          pooled Antigravity accounts. Only the models the pool serves answer
-          there: the gemini-4-* families and the Flash models, not agy's own
-          Claude and GPT-OSS entries, and not every effort step of every model.
+          pooled Antigravity accounts. The pool serves the Gemini 4 families
+          and Gemini 3.8 Flash. The CLI also lists older Gemini models.
           Without the pool, agy signs in to a Google account itself and T3
           reads the OAuth token it writes.
         '';
@@ -143,8 +141,12 @@ in
     })
     (lib.mkIf (providerInstances != { }) {
       home.activation.t3codeProviders = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+        ${lib.optionalString (cfg.antigravity && pool.enable) ''
+          run mkdir -p "$(dirname "${agyProviderPath}")"
+          run ln -sfn "${lib.getExe agy}" "${agyProviderPath}"
+        ''}
         run ${lib.getExe pkgs.python3} ${./t3code-settings.py} \
-          "$HOME/.t3/userdata/settings.json" ${settingsPatch}
+          "$HOME/.t3/userdata/settings.json" ${settingsPatch}${lib.optionalString (cfg.antigravity && pool.enable) " --pool-antigravity"}
       '';
     })
     (lib.mkIf cfg.keybindings {
