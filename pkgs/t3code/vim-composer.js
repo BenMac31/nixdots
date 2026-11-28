@@ -2071,6 +2071,8 @@
      which T3 publishes as --app-theme-*; the fallbacks are Theme::ink's. */
   const LINE = 24;          // chrome::LINE: the statusline, and the message line
   const KEY_COLUMN = 220;   // chrome::which_key COLUMN
+  const KEY_GAP = 16;
+  const KEY_INSET = 12;
   const KEY_ROW = 22;       // its ROW
   const KEY_RISE = 10;      // its RISE: how far below its place the bar starts
   const REVEAL_MS = 160;    // ui::motion REVEAL, the fade and rise it comes up on
@@ -2094,25 +2096,43 @@
     Object.keys(table).map((m) =>
       prefix + '.t3vim-mode[data-mode="' + m + '"]{background:' + table[m][0] + ";color:" + table[m][1] + "}");
 
-  let statusEl = null, modeEl = null, keysOfEl = null, titleEl = null;
-  let blockEl = null, keysEl = null, keysShown = "", msgEl = null, styled = false;
+  let footerEl = null, statusEl = null, modeEl = null, keysOfEl = null, titleEl = null;
+  let blockEl = null, keysEl = null, keysShown = "", msgEl = null;
+  let footerHeight = 0;
+
+  function sizeFooter() {
+    const height = footerEl.getBoundingClientRect().height;
+    if (height === footerHeight) return;
+    footerHeight = height;
+    const root = document.documentElement;
+    root.classList.toggle("t3vim-docked", height > 0);
+    root.style.setProperty("--t3vim-footer-height", height + "px");
+  }
 
   function ui() {
-    if (styled) return;
-    styled = true;
+    if (footerEl) return;
     const css = document.createElement("style");
     css.textContent = [
-      /* Shared ground: gred paints its chrome flat, with one hairline along
-         the top edge and no radius, no shadow. */
-      ".t3vim-status,.t3vim-keys,.t3vim-msg{position:fixed;left:0;right:0;z-index:2147483000;",
-      "box-sizing:border-box;pointer-events:none;",
+      ".t3vim-footer{position:fixed;inset:auto var(--desktop-window-right-resize-inset,0px) 0 0;",
+      "z-index:10;pointer-events:none;",
       'font-family:"Inter Variable","Inter",ui-sans-serif,system-ui,sans-serif;}',
+      ".t3vim-status,.t3vim-keys,.t3vim-msg{box-sizing:border-box}",
       ".t3vim-status,.t3vim-keys{background:var(--app-theme-chrome,#070d12);",
       "border-top:1px solid var(--app-theme-border,#ffffff14)}",
 
+      /* T3's sidebar wrapper fills the viewport and its desktop sidebar is
+         independently fixed. Give both the same bottom edge as the app. */
+      "html.t3vim-docked #root{height:calc(100% - var(--t3vim-footer-height))}",
+      "html.t3vim-docked #root [data-slot=sidebar-wrapper]{",
+      "max-height:calc(100dvh - env(safe-area-inset-top) - var(--t3vim-footer-height));min-height:0}",
+      "html.t3vim-docked #root [data-slot=sidebar-inset]{max-height:100%}",
+      "html.t3vim-docked #root [data-slot=sidebar-container]{bottom:var(--t3vim-footer-height);height:auto}",
+      "html.t3vim-docked [data-slot=toast-viewport][data-position*=bottom]{",
+      "bottom:calc(var(--toast-inset) + var(--t3vim-footer-height))}",
+
       /* The statusline: chrome::LINE tall, the mode pill at its left end, the
          keys held beside it, then what gred puts there, the buffer's name. */
-      ".t3vim-status{display:none;bottom:0;height:" + LINE + "px;align-items:center;",
+      ".t3vim-status{display:none;height:" + LINE + "px;align-items:center;",
       "gap:8px;padding:0 8px;white-space:nowrap;overflow:hidden}",
       ".t3vim-status.on{display:flex}",
       /* ui::control tag: height 18, radius 4, pad 7, caption 11/1.3, weight 600. */
@@ -2120,22 +2140,24 @@
       "display:inline-flex;align-items:center;font-size:11px;line-height:1.3;",
       "font-weight:600;letter-spacing:.01em}",
       /* The keys held, as gred writes them with chrome = minimal: Vim notation. */
-      ".t3vim-status-keys{flex:none;font-family:var(--font-mono,ui-monospace),monospace;",
+      ".t3vim-status-keys{min-width:0;overflow:hidden;text-overflow:ellipsis;",
+      "font-family:var(--font-mono,ui-monospace),monospace;",
       "font-size:11px;line-height:1.35;color:var(--app-theme-accent,#4fa396)}",
+      ".t3vim-status-keys:empty,.t3vim-status-title:empty{display:none}",
       ".t3vim-status-title{min-width:0;overflow:hidden;text-overflow:ellipsis;",
       "font-size:12px;line-height:1.4;color:var(--app-theme-text-muted,#75838b)}",
       modeRules(MODE_INK, "").join(""),
       modeRules(MODE_MARBLE, ":root:not(.dark) ").join(""),
 
-      /* The which-key bar, docked above the statusline: columns of 220, rows
-         of 22, 12 either end and 8 over and under, filled down each column
-         before the next, as chrome::which_key lays it out. */
-      ".t3vim-keys{display:none;padding:8px 12px;overflow:hidden}",
+      /* Keep the hint panel scrollable when a narrow window needs more rows
+         than can comfortably fit alongside the conversation. */
+      ".t3vim-keys{display:none;max-height:40dvh;padding:8px " + KEY_INSET + "px;",
+      "overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;pointer-events:auto}",
       ".t3vim-keys.on{display:block}",
+      ".t3vim-keys:focus-visible{outline:1px solid var(--app-theme-accent,#4fa396);outline-offset:-1px}",
       ".t3vim-keys-grid{display:grid;grid-auto-flow:column;",
-      "grid-auto-columns:" + KEY_COLUMN + "px;align-content:start}",
-      ".t3vim-keys-row{display:flex;align-items:center;gap:8px;height:" + KEY_ROW + "px;",
-      "padding-right:16px;min-width:0}",
+      "align-content:start;column-gap:" + KEY_GAP + "px}",
+      ".t3vim-keys-row{display:flex;align-items:flex-start;gap:8px;min-width:0;padding:2px 0}",
       /* ui::control key chip: height 18, radius 4, pad 5, mono-small 11/1.35,
          the sunken ground and the hairline edge. */
       ".t3vim-keys-row b{flex:none;height:18px;box-sizing:border-box;padding:0 5px;",
@@ -2145,7 +2167,7 @@
       "border:1px solid var(--app-theme-border,#ffffff14)}",
       /* Type::Small for the label; a group, which leads to more keys, in the
          accent, as gred paints one. */
-      ".t3vim-keys-row i{min-width:0;overflow:hidden;text-overflow:ellipsis;font-style:normal;",
+      ".t3vim-keys-row i{min-width:0;overflow-wrap:anywhere;font-style:normal;",
       "font-size:12px;line-height:1.4;color:var(--app-theme-text,#bcc6cd)}",
       ".t3vim-keys-row.group i{color:var(--app-theme-accent,#4fa396)}",
       ".t3vim-keys-row.none{opacity:.45}",
@@ -2157,17 +2179,11 @@
 
       /* The message line: gred puts the last message under the statusline, on
          the page itself, in the colour of its level. */
-      ".t3vim-msg{display:none;bottom:0;height:" + LINE + "px;align-items:center;",
-      "padding:0 10px;font-size:12px;line-height:1.4;white-space:nowrap;overflow:hidden;",
+      ".t3vim-msg{display:none;height:" + LINE + "px;",
+      "padding:0 10px;font-size:12px;line-height:" + LINE + "px;white-space:nowrap;overflow:hidden;",
       "text-overflow:ellipsis;background:var(--app-theme-canvas,#0a1218);",
       "color:var(--app-theme-text,#bcc6cd)}",
-      ".t3vim-msg.on{display:flex}",
-
-      /* The statusline stands where T3 put its own bottom gutter, so the
-         composer is lifted clear of it for as long as the bar is up. The
-         selector is one of T3's documented stable ones. */
-      "html.t3vim-lined [data-chat-composer-form]{margin-bottom:" + LINE + "px}",
-      "html.t3vim-lined.t3vim-said [data-chat-composer-form]{margin-bottom:" + 2 * LINE + "px}",
+      ".t3vim-msg.on{display:block}",
 
       /* The caret gred draws over the character in normal mode: the
          composer's `caret color` (the accent) filled, with the character it
@@ -2194,14 +2210,29 @@
     blockEl.className = "t3vim-block";
     keysEl = document.createElement("div");
     keysEl.className = "t3vim-keys";
+    keysEl.tabIndex = 0;
+    keysEl.setAttribute("role", "region");
+    keysEl.setAttribute("aria-label", "Vim shortcuts");
     msgEl = document.createElement("div");
     msgEl.className = "t3vim-msg";
-    document.body.append(statusEl, blockEl, keysEl, msgEl);
+    footerEl = document.createElement("div");
+    footerEl.className = "t3vim-footer";
+    footerEl.append(keysEl, statusEl, msgEl);
+    document.body.append(blockEl, footerEl);
+    new ResizeObserver(sizeFooter).observe(footerEl);
   }
 
   function hideUI() {
     if (blockEl) blockEl.style.display = "none";
     document.querySelectorAll(".t3vim-normal").forEach((n) => n.classList.remove("t3vim-normal"));
+  }
+
+  function paintUI() {
+    paintStatus();
+    paintMsg();
+    paintKeys();
+    if (footerEl) sizeFooter();
+    paint();
   }
 
   let pending = false;
@@ -2210,10 +2241,7 @@
     pending = true;
     requestAnimationFrame(() => {
       pending = false;
-      try { paintStatus(); } catch { /* never let the UI break editing */ }
-      try { paintMsg(); } catch { /* never let the UI break editing */ }
-      try { paintKeys(); } catch { /* never let the UI break editing */ }
-      try { paint(); } catch { /* never let the UI break editing */ }
+      try { paintUI(); } catch { /* never let the UI break editing */ }
     });
   }
 
@@ -2225,7 +2253,7 @@
      Normal; inside anything that takes text it is Insert, as typing into a
      field is in gred. */
   function statusMode() {
-    if (S.el && S.el.isConnected) return S.mode;
+    if (S.el && S.el === activeEditable()) return S.mode;
     const f = document.activeElement;
     return f && f.closest && f.closest(TEXT_KEYS) ? INSERT : NORMAL;
   }
@@ -2233,15 +2261,13 @@
   /* The title gred's statusline carries beside the pill is the buffer's. T3
      keeps the open thread's name in the window title. */
   function statusTitle() {
-    const t = (document.title || "").replace(/\s*[-|]\s*T3 Code\s*$/i, "").trim();
-    return t === "T3 Code" ? "" : t;
+    return document.title.trim().replace(/(?:^|\s*[-|]\s*)T3 Code(?: \(Beta\))?$/i, "");
   }
 
   /* The statusline: gred's, as far as this can know it. It stands wherever
      the app has a composer, which is wherever these keys do anything. */
   function paintStatus() {
     const live = S.on && (SEQ.node || (S.el && S.el.isConnected) || document.querySelector(FORM_SEL));
-    document.documentElement.classList.toggle("t3vim-lined", !!live);
     if (!live) { if (statusEl) statusEl.classList.remove("on"); return; }
     ui();
     const mode = statusMode();
@@ -2259,38 +2285,28 @@
      itself, in the colour of its level (gred's chrome::message_line). */
   function paintMsg() {
     const say = S.on && SEQ.flash ? SEQ.flash : "";
-    document.documentElement.classList.toggle("t3vim-said", !!say);
-    if (say) ui();
-    /* The statusline stands on the message line while one is up, as gred
-       keeps the message under it. */
-    if (statusEl) statusEl.style.bottom = say ? LINE + "px" : "0px";
     if (!say) { if (msgEl) { msgEl.classList.remove("on"); msgEl.textContent = ""; } return; }
+    ui();
     msgEl.textContent = say;
     msgEl.classList.add("on");
   }
 
-  /* How far the bars above the bottom edge start: the message line, then the
-     statusline, as gred stacks them. */
-  const chromeBelow = () =>
-    (msgEl && msgEl.classList.contains("on") ? LINE : 0)
-    + (statusEl && statusEl.classList.contains("on") ? LINE : 0);
-
-  /* The which-key bar. gred docks it above the statusline, full width, and
-     lays its hints in columns of 220 filled top to bottom, so the keys read
-     down a column rather than across the window. */
+  /* Fill each column from top to bottom. Shared grid tracks grow with their
+     labels, so a wrapping description never enters the next row. */
   function paintKeys() {
     const h = S.on ? seqHint() : null;
     if (!h || !h.items.length) {
-      if (keysEl) { keysEl.classList.remove("on", "up"); }
+      if (keysEl) keysEl.classList.remove("on");
       keysShown = "";
       return;
     }
     ui();
+    keysEl.classList.add("on");
     if (h.title !== keysShown) {
       keysShown = h.title;
       keysEl.textContent = "";
       const grid = document.createElement("div");
-      grid.className = "t3vim-keys-grid";
+      grid.className = "t3vim-keys-grid t3vim-rise";
       for (const it of h.items) {
         const row = document.createElement("div");
         row.className = "t3vim-keys-row" + (it.none ? " none" : "") + (it.group ? " group" : "");
@@ -2302,23 +2318,21 @@
         grid.appendChild(row);
       }
       keysEl.appendChild(grid);
+      keysEl.scrollTop = 0;
+      requestAnimationFrame(() => grid.classList.add("up"));
     }
     const grid = keysEl.firstChild;
-    const columns = Math.max(1, Math.floor((window.innerWidth - 24) / KEY_COLUMN));
+    const available = keysEl.clientWidth - 2 * KEY_INSET;
+    const columns = Math.min(h.items.length, Math.max(1, Math.floor((available + KEY_GAP) / KEY_COLUMN)));
     const rows = Math.ceil(h.items.length / columns);
-    grid.style.gridTemplateRows = "repeat(" + rows + "," + KEY_ROW + "px)";
-    keysEl.style.bottom = chromeBelow() + "px";
-    if (!keysEl.classList.contains("on")) {
-      keysEl.classList.add("on", "t3vim-rise");
-      /* One frame down, then up: the transition needs a start to run from. */
-      requestAnimationFrame(() => keysEl.classList.add("up"));
-    }
+    grid.style.gridTemplateColumns = "repeat(" + columns + ",minmax(0," + (KEY_COLUMN - KEY_GAP) + "px))";
+    grid.style.gridTemplateRows = "repeat(" + rows + ",minmax(" + KEY_ROW + "px,auto))";
   }
 
   /* The caret. What mode it is and what is pending are the statusline's, as
      in gred; here only the block over the character is drawn. */
   function paint() {
-    if (!S.on || !S.el || !S.el.isConnected) { hideUI(); return; }
+    if (!S.on || !S.el || S.el !== activeEditable()) { hideUI(); return; }
     ui();
 
     if (S.mode === INSERT) {
@@ -2350,7 +2364,11 @@
     } catch { blockEl.style.display = "none"; return; }
 
     const er = S.el.getBoundingClientRect();
-    if (rect.top < er.top - 2 || rect.bottom > er.bottom + 2) { blockEl.style.display = "none"; return; }
+    const bottom = footerEl.getBoundingClientRect().top;
+    if (rect.top < er.top - 2 || rect.top + rect.height > Math.min(er.bottom + 2, bottom)) {
+      blockEl.style.display = "none";
+      return;
+    }
     blockEl.style.display = "block";
     blockEl.style.left = rect.left + "px";
     blockEl.style.top = rect.top + "px";
@@ -2438,6 +2456,9 @@
 
   function onKeyDown(e) {
     if (!S.on || !e.isTrusted) return;
+    if (keysEl?.classList.contains("on") &&
+        (e.key === "Tab" || (document.activeElement === keysEl &&
+          /^(ArrowUp|ArrowDown|PageUp|PageDown|Home|End| )$/.test(e.key)))) return;
     const el = activeEditable();
     if (!el) {
       if (S.el) { S.el = null; hideUI(); }
@@ -2533,9 +2554,11 @@
   window.addEventListener("keydown", onKeyDown, true);
   document.addEventListener("focusin", () => {
     const el = activeEditable();
-    if (el) { if (S.el !== el) { S.el = el; S.mode = INSERT; reset(); seqCancel(); } refresh(); }
+    if (el) { if (S.el !== el) { S.el = el; S.mode = INSERT; reset(); seqCancel(); } }
     else { S.el = null; hideUI(); }
+    refresh();
   }, true);
+  document.addEventListener("focusout", refresh, true);
   document.addEventListener("selectionchange", () => { if (S.el && S.mode !== INSERT) refresh(); });
   /* The statusline carries the thread's name, which T3 keeps in the window
      title: follow it, since switching thread presses no key here. */
@@ -2545,6 +2568,20 @@
   } catch { /* a title that cannot be watched simply goes stale */ }
   window.addEventListener("resize", refresh, { passive: true });
   window.addEventListener("scroll", refresh, { passive: true, capture: true });
+
+  function watchComposer() {
+    const root = document.getElementById("root");
+    if (root) {
+      const hasForm = (nodes) => Array.from(nodes).some((node) => node.nodeType === Node.ELEMENT_NODE &&
+        (node.matches(FORM_SEL) || node.querySelector(FORM_SEL)));
+      new MutationObserver((records) => {
+        if (S.on && records.some((record) => hasForm(record.addedNodes) || hasForm(record.removedNodes))) refresh();
+      }).observe(root, { childList: true, subtree: true });
+    }
+    refresh();
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", watchComposer, { once: true });
+  else watchComposer();
 
   window.__t3vim = {
     get state() { return { on: S.on, mode: S.mode, count: S.count, operator: S.operator, pending: S.pending, seq: SEQ.node ? SEQ.node.name : "" }; },
@@ -2580,7 +2617,7 @@
     /* The last thing said on the message line, as gred's `:messages` holds
        it: what a key with no T3 counterpart answered with. */
     said() { return SEQ.flash; },
-    paintNow() { paintStatus(); paintMsg(); paintKeys(); paint(); },
+    paintNow() { paintUI(); },
     /* Fire the hint panel's TIMEOUTLEN_MS wait at once, so a test can check
        the panel without sleeping for it. */
     showHintNow() {

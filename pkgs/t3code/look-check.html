@@ -23,7 +23,8 @@
   }
   html,body{margin:0;height:100%}
   body{background:var(--app-theme-canvas);color:var(--app-theme-text);
-       font:400 13px/1.45 var(--font-sans);display:flex}
+       font:400 13px/1.45 var(--font-sans)}
+  #root{display:flex;height:100%;overflow:hidden}
   .side{width:272px;flex:none;background:var(--app-theme-sidebar);
         border-right:1px solid var(--app-theme-border);padding:6px}
   .eyebrow{font:600 9.5px/1.2 var(--font-mono);letter-spacing:.08em;text-transform:uppercase;
@@ -46,6 +47,7 @@
                    min-height:36px;outline:none;caret-color:var(--app-theme-accent)}
 </style></head>
 <body>
+  <div id="root">
   <div class="side">
     <div class="eyebrow">Needs you <span>1</span></div>
     <div class="row on"><b>bob</b><span class="when">question</span></div>
@@ -63,6 +65,7 @@
     <form data-chat-composer-form="true">
       <div class="composer-tiptap" contenteditable="true">fix the keymap</div>
     </form>
+  </div>
   </div>
   <script src="vim-composer.js"></script>
   <script>

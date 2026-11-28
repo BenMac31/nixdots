@@ -891,24 +891,77 @@
       V.feed("Escape");
       return ok ? "" : "bar " + (p ? p.className + " " + p.textContent.slice(0, 80) : "missing");
     });
-    /* gred lays the bar out in columns of 220 filled top to bottom, docked
-       above the statusline, on the chrome with one hairline along its top. */
-    await ta("the which-key bar is docked and in columns", async () => {
-      setup("abc", 0); V.feedSeq("<leader>"); V.showHintNow();
+    await ta("long shortcut labels wrap inside their own rows", async () => {
+      setup("abc", 0); V.feedSeq("<leader>a"); V.showHintNow();
       await frames();
-      const p = document.querySelector(".t3vim-keys");
-      const grid = p && p.firstChild;
-      if (!grid) return "no grid";
-      const style = getComputedStyle(grid);
-      if (style.gridAutoFlow !== "column") return "flow " + style.gridAutoFlow;
-      const rows = style.gridTemplateRows.split(" ").length;
-      const columns = Math.max(1, Math.floor((window.innerWidth - 24) / 220));
-      const want = Math.ceil(V.hint().items.length / columns);
-      if (rows !== want) return "rows " + rows + " want " + want;
-      const box = getComputedStyle(p);
-      if (box.position !== "fixed" || p.style.bottom === "") return "not docked: " + box.position + " " + p.style.bottom;
+      const grid = document.querySelector(".t3vim-keys-grid");
+      if (!grid || getComputedStyle(grid).gridAutoFlow !== "column") return "missing column layout";
+      let wrapped = false;
+      for (const row of grid.children) {
+        const label = row.querySelector("i");
+        const rect = label.getBoundingClientRect();
+        wrapped ||= rect.height > parseFloat(getComputedStyle(label).lineHeight) + 1;
+        if (rect.top < row.getBoundingClientRect().top || rect.bottom > row.getBoundingClientRect().bottom) {
+          return "description crosses its row: " + label.textContent;
+        }
+      }
       V.feed("Escape");
-      return "";
+      return wrapped ? "" : "fixture never wrapped a label";
+    });
+    await ta("narrow shortcut panels can scroll to the last key", async () => {
+      setup("abc", 0); V.feedSeq("<leader>a"); V.showHintNow();
+      await frames();
+      const panel = document.querySelector(".t3vim-keys");
+      panel.style.width = "260px";
+      panel.style.maxHeight = "110px";
+      try {
+        await frames();
+        panel.scrollTop = panel.scrollHeight;
+        const grid = panel.firstElementChild;
+        // Finish the entrance animation for a stable geometry comparison.
+        grid.classList.remove("t3vim-rise");
+        const last = grid.lastElementChild.getBoundingClientRect();
+        if (panel.scrollWidth > panel.clientWidth) return "panel scrolls horizontally";
+        if (panel.scrollTop <= 0 || last.bottom > panel.getBoundingClientRect().bottom) {
+          return "last key is out of reach";
+        }
+        panel.focus();
+        V.feed("PageUp");
+        return V.state.seq === "<leader>a" ? "" : "scroll key cancelled the prefix";
+      } finally {
+        panel.style.removeProperty("width");
+        panel.style.removeProperty("max-height");
+        V.feed("Escape");
+      }
+    });
+    await ta("the Vim footer reserves space across the workspace", async () => {
+      setup("abc", 0);
+      const footer = document.querySelector(".t3vim-footer");
+      const panel = document.querySelector(".t3vim-keys");
+      const status = document.querySelector(".t3vim-status");
+      const message = document.querySelector(".t3vim-msg");
+      const surfaces = document.querySelectorAll("#root,[data-slot=sidebar-wrapper],[data-slot=sidebar-inset],[data-slot=sidebar-container]");
+      const appEndsAt = (y) => [...surfaces].every((surface) => Math.abs(surface.getBoundingClientRect().bottom - y) < 1);
+      await frames();
+      if (!appEndsAt(footer.getBoundingClientRect().top)) {
+        const ends = [...surfaces].map((surface) => surface.getBoundingClientRect().bottom);
+        return "workspace ends at " + ends.join(", ") + "; footer starts at " + footer.getBoundingClientRect().top;
+      }
+      V.feedSeq("<leader>a"); V.showHintNow();
+      await frames();
+      if (panel.getBoundingClientRect().bottom !== status.getBoundingClientRect().top ||
+          !appEndsAt(footer.getBoundingClientRect().top)) return "shortcut panel overlaps the statusline or workspace";
+      V.feed("Escape"); V.feedSeq("<leader>q");
+      await frames();
+      if (status.getBoundingClientRect().bottom !== message.getBoundingClientRect().top ||
+          !appEndsAt(footer.getBoundingClientRect().top)) return "message overlaps the statusline or workspace";
+      try {
+        V.disable();
+        await frames();
+        return footer.offsetHeight === 0 && appEndsAt(window.innerHeight) ? "" : "disabled footer still takes up space";
+      } finally {
+        V.enable();
+      }
     });
     /* The statusline carries the mode and the keys held, as gred's does. */
     await ta("the statusline says the mode and the keys held", async () => {
@@ -925,7 +978,21 @@
       V.feed("Escape");
       V.feed("i");
       await frames();
-      return mode.textContent === "Insert" ? "" : "mode after i: " + mode.textContent;
+      if (mode.textContent !== "Insert") return "mode after i: " + mode.textContent;
+      document.querySelector('[data-workspace-area="conversation"]').focus();
+      await frames();
+      if (mode.textContent !== "Normal") return "mode after moving focus: " + mode.textContent;
+      el.focus();
+      el.blur();
+      await frames();
+      if (mode.textContent !== "Normal") return "mode after blurring the composer: " + mode.textContent;
+      document.title = "T3 Code (Beta)";
+      await frames();
+      const title = document.querySelector(".t3vim-status-title");
+      if (getComputedStyle(title).display !== "none") return "app name appears as the thread title";
+      document.title = "Fix sidebar - T3 Code (Beta)";
+      await frames();
+      return title.textContent === "Fix sidebar" ? "" : "thread title " + title.textContent;
     });
     /* A key with no counterpart says so on the message line, not in the bar. */
     await ta("the message line says what a key did", async () => {

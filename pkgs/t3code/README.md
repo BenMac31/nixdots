@@ -63,8 +63,11 @@ the same three, to the measures in `gred-rs/crates/gred/src/chrome.rs` and
 | Bar | What | gred's measures |
 |---|---|---|
 | statusline | the mode pill, the keys held, the thread's name | `chrome::LINE` 24, the tag: 18 tall, radius 4, pad 7, caption 11 at weight 600, a ground and an ink per mode (`Theme::ink`'s `modes`) |
-| which-key bar | a line per key that continues the pending prefix | `chrome::which_key`: columns of 220 filled top to bottom, rows of 22, 12 either end, 8 over and under, on the chrome with one hairline along its top; key chips 18 tall, radius 4, pad 5, mono-small on the sunken ground; a group's words in the accent |
+| which-key bar | one row per key that continues the pending prefix | columns up to 220 wide filled top to bottom, rows at least 22 tall that grow for wrapped labels, 12 either end and 8 over and under; key chips 18 tall, radius 4, pad 5, mono-small on the sunken ground; a group's words in the accent |
 | message line | the last thing said, under the statusline | `chrome::message_line`: 24 tall, on the page, 10 either end, Type::Small in the colour of its level |
+
+The workspace and sidebar end above the footer. The shortcut panel scrolls
+when its rows exceed the available height.
 
 The colours are read from T3's own `--app-theme-*` properties, so they follow
 whatever theme is set; the fallbacks, and the mode pill's grounds, which are

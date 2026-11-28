@@ -1,7 +1,16 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><title>t3vim</title>
-  <style>.composer-tiptap{white-space:pre-wrap;word-break:break-word}</style></head>
+  <style>
+    html,body,#root{height:100%;overflow:clip}
+    @layer utilities {
+      [data-slot=sidebar-wrapper]{height:100dvh!important;min-height:0!important}
+    }
+    [data-slot=sidebar-inset]{height:100dvh}
+    [data-slot=sidebar-container]{position:fixed;inset:0 auto 0 0;height:100svh}
+    .composer-tiptap{white-space:pre-wrap;word-break:break-word}
+  </style></head>
 <body style="margin:0">
+  <div id="root"><div data-slot="sidebar-wrapper"><div data-slot="sidebar-inset">
   <!-- T3's window, the shape it gives it: every region carries
        data-workspace-area and data-workspace-order, laid out where T3 lays
        them out, so the pane keys have real rectangles to walk. The orders are
@@ -32,6 +41,7 @@
     <div data-workspace-area="terminal" data-workspace-order="5" tabindex="-1"
          style="position:absolute;left:200px;top:540px;width:500px;height:60px"></div>
   </div>
+  </div><div data-slot="sidebar-container"></div></div></div>
   <pre id="out"></pre>
   <script src="vim-composer.js"></script>
   <script src="test-vim-composer.js"></script>
