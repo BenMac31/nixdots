@@ -1,0 +1,9 @@
+[SddmGreeterTheme]
+Name=Graphide
+Description=The lock screen's page, for logging in
+Type=sddm-theme
+MainScript=Main.qml
+ConfigFile=theme.conf
+Theme-Id=graphide
+Theme-API=2.0
+QtVersion=6
