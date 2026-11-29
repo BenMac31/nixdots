@@ -1,7 +1,7 @@
 { lib, config, pkgs, ... }:
 let
   p = config.colorScheme.palette;
-  accent = if config.desktop.verdigris.enable then p.base0C else p.base0D;
+  accent = p.base0C;
   asarLib = pkgs.writeTextDir "asar.py" (builtins.readFile ./asar.py);
 
   mix = a: b: pct: "color-mix(in oklab, #${a}, #${b} ${toString pct}%)";

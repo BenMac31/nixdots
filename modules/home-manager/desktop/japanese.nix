@@ -46,8 +46,5 @@
       recursive = true;
       force = true;
     };
-    xdg.dataFile = lib.mkIf (config.desktop.japanese.input.enable && !config.desktop.verdigris.enable) {
-      "fcitx5/themes".source = inputs.fcitx5-gruvbox;
-    };
   };
 }
