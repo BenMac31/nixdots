@@ -217,45 +217,75 @@ in
           };
         };
 
+        # Gaps, border width, square corners and no shadow or blur come from
+        # programs.graphide-shell.hyprland.decoration; here only the inks.
+        # The focused window is the live one, so it alone takes the accent.
         general = with config.colorScheme.palette; {
-          gaps_in = 8;
-          gaps_out = 16;
-          border_size = 2;
-          "col.active_border" = "rgba(${base0C}ee)";
-          "col.inactive_border" = "rgba(${base03}aa)";
+          "col.active_border" = "rgb(${base0C})";
+          "col.inactive_border" = "rgb(${base02})";
+          "col.nogroup_border_active" = "rgb(${base0F})";
+          "col.nogroup_border" = "rgb(${base02})";
           layout = "master";
           allow_tearing = false;
         };
 
-        decoration = with config.colorScheme.palette; {
-
-          rounding = 10;
-
-          blur = {
-            enabled = true;
-            size = 3;
-            passes = 1;
-          };
-
-          shadow = {
-            enabled = true;
-            range = 4;
-            render_power = 3;
-            color = "rgba(${base01}ee)";
+        # A group is a row of titles over a hairline, like the shell's tabs.
+        group = with config.colorScheme.palette; {
+          "col.border_active" = "rgb(${base0C})";
+          "col.border_inactive" = "rgb(${base02})";
+          "col.border_locked_active" = "rgb(${base0F})";
+          "col.border_locked_inactive" = "rgb(${base03})";
+          groupbar = {
+            font_family = "EB Garamond";
+            font_weight_active = "medium";
+            font_weight_inactive = "medium";
+            font_size = 13;
+            height = 18;
+            indicator_height = 1;
+            indicator_gap = 2;
+            gaps_in = 6;
+            gaps_out = 0;
+            keep_upper_gap = false;
+            rounding = 0;
+            gradients = false;
+            text_color = "rgb(${base05})";
+            text_color_inactive = "rgb(${base04})";
+            text_color_locked_active = "rgb(${base05})";
+            text_color_locked_inactive = "rgb(${base04})";
+            "col.active" = "rgb(${base0C})";
+            "col.inactive" = "rgb(${base02})";
+            "col.locked_active" = "rgb(${base0F})";
+            "col.locked_inactive" = "rgb(${base03})";
           };
         };
 
+        # The shell's motion (Motion.qml): arrive slowing, leave quickening,
+        # shift for a change of place; nothing overshoots or loops. Speeds are
+        # in tenths of a second: 1.2 quick, 2 move, 2.6 enter, 1.6 exit.
         animations = {
           enabled = lib.mkDefault true;
-          bezier = "myBezier,0.05,0.9,0.1,1.05";
-
+          bezier = [
+            "arrive,0.05,0.7,0.1,1.0"
+            "leave,0.3,0.0,0.8,0.15"
+            "shift,0.2,0.0,0.0,1.0"
+          ];
           animation = [
-            "windows,1,7,myBezier"
-            "windowsOut,1,7,default,popin 80%"
-            "border,1,10,default"
-            "borderangle,1,8,default"
-            "fade,1,7,default"
-            "workspaces,1,6,default"
+            "global,1,2,shift"
+            "windowsIn,1,2.6,arrive,popin 96%"
+            "windowsOut,1,1.6,leave,popin 96%"
+            "windowsMove,1,2,shift"
+            "layersIn,1,2.6,arrive,fade"
+            "layersOut,1,1.6,leave,fade"
+            "fadeIn,1,2.6,arrive"
+            "fadeOut,1,1.6,leave"
+            "fadeSwitch,1,1.2,arrive"
+            "fadeDim,1,1.2,arrive"
+            "fadeLayersIn,1,2.6,arrive"
+            "fadeLayersOut,1,1.6,leave"
+            "border,1,1.2,arrive"
+            "borderangle,0"
+            "workspaces,1,2,shift,slide"
+            "specialWorkspace,1,2,shift,slidevert"
           ];
         };
 
@@ -271,9 +301,10 @@ in
         ];
 
         misc = with config.colorScheme.palette; {
-          force_default_wallpaper = 0;
           disable_hyprland_logo = true;
+          disable_splash_rendering = true;
           background_color = "rgb(${base00})";
+          font_family = "EB Garamond";
           enable_swallow = false;
           swallow_regex = "^(Alacritty|kitty|footclient|foot)$";
         };
