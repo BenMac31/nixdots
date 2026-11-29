@@ -189,7 +189,6 @@ in
               "tabbrowser-tabs"
             ];
             "browser.toolbars.bookmarks.visibility" = if cfg.showBookmarksBar then "always" else "never";
-            "browser.theme.toolbar-theme" = 0;
             "media.eme.enabled" = true;
             "browser.ml.enable" = true;
           };
