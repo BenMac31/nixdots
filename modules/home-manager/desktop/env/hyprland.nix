@@ -8,6 +8,8 @@ let
   hyprctl = "${pkgs.hyprland}/bin/hyprctl";
   jq = "${pkgs.jq}/bin/jq";
   graphideShell = lib.attrByPath [ "programs" "graphide-shell" "enable" ] false config;
+  # The ink of a hairline that frames a thing, which base16 has no slot for.
+  rule = lib.removePrefix "#" config.lib.graphideTheme.c.rule;
   # The newest master build on the real ~/.graphide, not an isolated gdev
   # instance. The window opens at once on the daemon that runs; `gdev swap`
   # moves the daemon onto the newest master (agents carry over) once the last
@@ -219,12 +221,13 @@ in
 
         # Gaps, border width, square corners and no shadow or blur come from
         # programs.graphide-shell.hyprland.decoration; here only the inks.
-        # The focused window is the live one, so it alone takes the accent.
+        # The focused window is the live one, so it alone takes the accent;
+        # the others are framed as the shell frames a panel.
         general = with config.colorScheme.palette; {
           "col.active_border" = "rgb(${base0C})";
-          "col.inactive_border" = "rgb(${base02})";
+          "col.inactive_border" = "rgb(${rule})";
           "col.nogroup_border_active" = "rgb(${base0F})";
-          "col.nogroup_border" = "rgb(${base02})";
+          "col.nogroup_border" = "rgb(${rule})";
           layout = "master";
           allow_tearing = false;
         };
@@ -232,7 +235,7 @@ in
         # A group is a row of titles over a hairline, like the shell's tabs.
         group = with config.colorScheme.palette; {
           "col.border_active" = "rgb(${base0C})";
-          "col.border_inactive" = "rgb(${base02})";
+          "col.border_inactive" = "rgb(${rule})";
           "col.border_locked_active" = "rgb(${base0F})";
           "col.border_locked_inactive" = "rgb(${base03})";
           groupbar = {
@@ -253,7 +256,7 @@ in
             text_color_locked_active = "rgb(${base05})";
             text_color_locked_inactive = "rgb(${base04})";
             "col.active" = "rgb(${base0C})";
-            "col.inactive" = "rgb(${base02})";
+            "col.inactive" = "rgb(${rule})";
             "col.locked_active" = "rgb(${base0F})";
             "col.locked_inactive" = "rgb(${base03})";
           };

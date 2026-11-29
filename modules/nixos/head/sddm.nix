@@ -6,7 +6,7 @@ let
   garamond = inputs.graphide-tools.packages.${pkgs.stdenv.hostPlatform.system}.eb-garamond-variable;
   themeConf = lib.generators.toINI { } {
     General = lib.mapAttrs (_: v: ''"${v}"'') {
-      inherit (ink) page text muted secondary accent error;
+      inherit (ink) page text muted rule accent error;
       face = "EB Garamond";
     };
   };

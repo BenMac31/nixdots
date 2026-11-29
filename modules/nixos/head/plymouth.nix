@@ -20,7 +20,7 @@ let
     sed 's/fill="#[0-9a-fA-F]*"/fill="${ink.accentSoft}"/' ${brand}/graphide-mark-flat.svg > mark.svg
     resvg -h 240 mark.svg $dir/mark.png
     # One-pixel inks for the hairlines and the dots, scaled by the script.
-    for ink in secondary=${ink.secondary} accent=${ink.accent} text=${ink.text}; do
+    for ink in rule=${ink.rule} accent=${ink.accent} text=${ink.text}; do
       echo "<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'><rect width='1' height='1' fill='${"$"}{ink#*=}'/></svg>" > pixel.svg
       resvg pixel.svg $dir/''${ink%%=*}.png
     done

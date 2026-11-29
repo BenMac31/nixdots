@@ -1,6 +1,8 @@
 { lib, config, pkgs, inputs, ... }:
 let
   p = config.colorScheme.palette;
+  # The ink of a hairline that frames a thing, which base16 has no slot for.
+  rule = lib.removePrefix "#" config.lib.graphideTheme.c.rule;
   rgb = c: "rgb(${c})";
   # hyprlock places and sizes in device pixels and sets type in points at
   # 96 dpi, so the page is laid out on the brand's unit for this screen
@@ -43,7 +45,8 @@ in
       ];
     };
     background = [{ color = rgb p.base00; }];
-    # The quiet field: a hairline in the page's secondary ink, with its word.
+    # The quiet field: a hairline in the rule ink, as the shell frames a
+    # field, with its word.
     # The input field fades in over it, in the accent, once a key is pressed.
     shape = [
       (left // {
@@ -51,7 +54,7 @@ in
         position = "${toString (margin - hairline)}, ${toString field.y}";
         color = rgb p.base00;
         border_size = hairline;
-        border_color = rgb p.base02;
+        border_color = rgb rule;
         rounding = 0;
         zindex = 0;
       })

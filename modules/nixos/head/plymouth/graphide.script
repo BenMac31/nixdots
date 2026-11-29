@@ -1,6 +1,6 @@
 # The ground, the mark centred and still. When the disk asks for its
 # passphrase, the lock screen's field under the mark: a square hairline in
-# the secondary ink that takes the accent once typed in. Sizes are on the
+# the rule ink that takes the accent once typed in. Sizes are on the
 # brand's unit, the short side over 60, so they hold at any device scale.
 
 Window.SetBackgroundTopColor(PAGE_R, PAGE_G, PAGE_B);
@@ -34,7 +34,7 @@ fun frame(file, z) {
   f[3] = Sprite(px.Scale(line, fh)); f[3].SetPosition(fx + fw, fy, z);
   return f;
 }
-quiet = frame("secondary.png", 2);
+quiet = frame("rule.png", 2);
 live = frame("accent.png", 3);
 dot = Image("text.png").Scale(Math.Int(fh * 0.16), Math.Int(fh * 0.16));
 prompt.sprite = Sprite();

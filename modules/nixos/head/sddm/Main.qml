@@ -68,7 +68,7 @@ Rectangle {
         font.pixelSize: 1.2 * root.u
     }
 
-    // A hairline in secondary ink at rest, the accent while typed in, the error ink after a failure.
+    // A hairline in the rule ink at rest, the accent while typed in, the error ink after a failure.
     Rectangle {
         id: field
         x: 6 * root.u
@@ -78,7 +78,7 @@ Rectangle {
         height: 2 * root.u
         color: config.page
         border.width: root.hairline
-        border.color: password.text.length ? config.accent : root.failed ? config.error : config.secondary
+        border.color: password.text.length ? config.accent : root.failed ? config.error : config.rule
         Behavior on border.color { ColorAnimation { duration: 120; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.05, 0.7, 0.1, 1.0, 1.0, 1.0] } }
 
         Words {
