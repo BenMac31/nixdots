@@ -146,7 +146,7 @@ in
           "button" = {
             width = mkLiteral "5%";
             padding = mkLiteral "12px";
-            background-color = lib.mkForce (mkLiteral "@text-selected");
+            background-color = lib.mkForce (mkLiteral "@bg-alt");
             text-color = lib.mkForce (mkLiteral "@text-color");
             cursor = mkLiteral "pointer";
           };
