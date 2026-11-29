@@ -2,6 +2,9 @@
 
 # Yoinked from: https://github.com/vasujain275/rudra
 
+let
+  t = config.lib.graphideTheme;
+in
 {
   home.packages = lib.mkIf config.programs.rofi.enable [
     (lib.mkIf config.programs.rbw.enable pkgs.rofi-rbw-wayland)
@@ -35,39 +38,40 @@
       extraConfig = {
         modi = "drun,filebrowser,run";
         show-icons = true;
-        icon-theme = "Papirus";
+        icon-theme = config.gtk.iconTheme.name;
         location = 0;
-        font = "JetBrainsMono Nerd Font Mono 12";
+        font = "${t.fonts.ui.family} ${t.fonts.ui.style} ${toString (t.fonts.ui.size + 2)}";
         drun-display-format = "{icon} {name}";
-        display-drun = " Apps";
-        display-run = " Run";
-        display-filebrowser = " File";
+        display-drun = "Apps";
+        display-run = "Run";
+        display-filebrowser = "Files";
       };
       theme =
         let
           inherit (config.lib.formats.rasi) mkLiteral;
         in
         {
-          "*" = with config.colorScheme.palette; {
-            bg = lib.mkForce (mkLiteral "#${base00}");
-            bg-alt = lib.mkForce (mkLiteral "#${base09}");
-            foreground = lib.mkForce (mkLiteral "#${base01}");
-            selected = lib.mkForce (mkLiteral "#${base08}");
-            active = lib.mkForce (mkLiteral "#${base0B}");
-            text-selected = lib.mkForce (mkLiteral "#${base00}");
-            text-color = lib.mkForce (mkLiteral "#${base05}");
-            border-color = lib.mkForce (mkLiteral "#${base0F}");
-            urgent = lib.mkForce (mkLiteral "#${base0E}");
+          # A chosen row is secondary, as in the shell; the teal is kept for
+          # the one live thing, the entry being typed into.
+          "*" = with t.c; {
+            bg = lib.mkForce (mkLiteral page);
+            bg-alt = lib.mkForce (mkLiteral raised);
+            foreground = lib.mkForce (mkLiteral text);
+            selected = lib.mkForce (mkLiteral secondary);
+            active = lib.mkForce (mkLiteral raised);
+            text-selected = lib.mkForce (mkLiteral text);
+            text-color = lib.mkForce (mkLiteral text);
+            border-color = lib.mkForce (mkLiteral rule);
+            urgent = lib.mkForce (mkLiteral error);
+            live = lib.mkForce (mkLiteral link);
           };
           "window" = {
             width = mkLiteral "50%";
-            transparency = "real";
             orientation = mkLiteral "vertical";
             cursor = mkLiteral "default";
             spacing = mkLiteral "0px";
-            border = mkLiteral "2px";
+            border = mkLiteral "1px";
             border-color = "@border-color";
-            border-radius = mkLiteral "20px";
             background-color = lib.mkForce (mkLiteral "@bg");
           };
           "mainbox" = {
@@ -82,29 +86,28 @@
           };
           "inputbar" = {
             enabled = true;
-            padding = mkLiteral "10px 10px 200px 10px";
+            padding = mkLiteral "10px";
             margin = mkLiteral "10px";
             background-color = lib.mkForce (mkLiteral "transparent");
-            border-radius = "25px";
             orientation = mkLiteral "horizontal";
             children = map mkLiteral [
               "entry"
               "dummy"
               "mode-switcher"
             ];
-            background-image = mkLiteral ''url("~/.cache/wall.png", width)'';
           };
           "entry" = {
             enabled = true;
             expand = false;
             width = mkLiteral "20%";
             padding = mkLiteral "10px";
-            border-radius = mkLiteral "12px";
-            background-color = lib.mkForce (mkLiteral "@selected");
-            text-color = lib.mkForce (mkLiteral "@text-selected");
+            background-color = lib.mkForce (mkLiteral "@bg-alt");
+            text-color = lib.mkForce (mkLiteral "@text-color");
+            border = mkLiteral "0 0 1px 0";
+            border-color = lib.mkForce (mkLiteral "@live");
             cursor = mkLiteral "text";
-            placeholder = "🖥️ Search ";
-            placeholder-color = mkLiteral "inherit";
+            placeholder = "Search";
+            placeholder-color = mkLiteral t.c.muted;
           };
           "listbox" = {
             spacing = mkLiteral "10px";
@@ -143,7 +146,6 @@
           "button" = {
             width = mkLiteral "5%";
             padding = mkLiteral "12px";
-            border-radius = mkLiteral "12px";
             background-color = lib.mkForce (mkLiteral "@text-selected");
             text-color = lib.mkForce (mkLiteral "@text-color");
             cursor = mkLiteral "pointer";
@@ -163,7 +165,6 @@
             enabled = true;
             spacing = mkLiteral "10px";
             padding = mkLiteral "10px";
-            border-radius = mkLiteral "12px";
             background-color = lib.mkForce (mkLiteral "transparent");
             cursor = mkLiteral "pointer";
           };
@@ -172,8 +173,8 @@
             text-color = lib.mkForce (mkLiteral "inherit");
           };
           "element normal.urgent" = {
-            background-color = lib.mkForce (mkLiteral "@urgent");
-            text-color = lib.mkForce (mkLiteral "@foreground");
+            background-color = lib.mkForce (mkLiteral "transparent");
+            text-color = lib.mkForce (mkLiteral "@urgent");
           };
           "element normal.active" = {
             background-color = lib.mkForce (mkLiteral "@active");
@@ -184,11 +185,11 @@
             text-color = lib.mkForce (mkLiteral "@text-selected");
           };
           "element selected.urgent" = {
-            background-color = lib.mkForce (mkLiteral "@urgent");
-            text-color = lib.mkForce (mkLiteral "@text-selected");
+            background-color = lib.mkForce (mkLiteral "@selected");
+            text-color = lib.mkForce (mkLiteral "@urgent");
           };
           "element selected.active" = {
-            background-color = lib.mkForce (mkLiteral "@urgent");
+            background-color = lib.mkForce (mkLiteral "@selected");
             text-color = lib.mkForce (mkLiteral "@text-selected");
           };
           "element alternate.normal" = {
@@ -211,7 +212,6 @@
           };
           "element-text" = {
             background-color = lib.mkForce (mkLiteral "transparent");
-            font = "JetBrainsMono Nerd Font Mono 12";
             text-color = lib.mkForce (mkLiteral "inherit");
             cursor = mkLiteral "inherit";
             vertical-align = mkLiteral "0.5";
@@ -223,17 +223,15 @@
           };
           "textbox" = {
             padding = mkLiteral "12px";
-            border-radius = mkLiteral "10px";
             background-color = lib.mkForce (mkLiteral "@bg-alt");
-            text-color = lib.mkForce (mkLiteral "@bg");
+            text-color = lib.mkForce (mkLiteral "@text-color");
             vertical-align = mkLiteral "0.5";
             horizontal-align = mkLiteral "0.0";
           };
           "error-message" = {
             padding = mkLiteral "12px";
-            border-radius = mkLiteral "20px";
             background-color = lib.mkForce (mkLiteral "@bg-alt");
-            text-color = lib.mkForce (mkLiteral "@bg");
+            text-color = lib.mkForce (mkLiteral "@urgent");
           };
         };
     };

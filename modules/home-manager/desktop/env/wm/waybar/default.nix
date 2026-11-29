@@ -1,4 +1,4 @@
-{ pkgs, config, ... }:
+{ pkgs, lib, config, ... }:
 {
   home.packages = [
     pkgs.waybar-pomodoro
@@ -42,8 +42,8 @@
 
         network = {
           tooltip = true;
-          format-wifi = "<span foreground='#FF8B49'> {bandwidthDownBytes}</span> <span foreground='#FF6962'> {bandwidthUpBytes}</span>";
-          format-ethernet = "<span foreground='#FF8B49'> {bandwidthDownBytes}</span> <span foreground='#FF6962'> {bandwidthUpBytes}</span>";
+          format-wifi = "<span foreground='${config.lib.graphideTheme.c.muted}'> {bandwidthDownBytes}</span> <span foreground='${config.lib.graphideTheme.c.muted}'> {bandwidthUpBytes}</span>";
+          format-ethernet = "<span foreground='${config.lib.graphideTheme.c.muted}'> {bandwidthDownBytes}</span> <span foreground='${config.lib.graphideTheme.c.muted}'> {bandwidthUpBytes}</span>";
           tooltip-format = "Network: <big><b>{essid}</b></big>\nSignal strength: <b>{signaldBm}dBm ({signalStrength}%)</b>\nFrequency: <b>{frequency}MHz</b>\nInterface: <b>{ifname}</b>\nIP: <b>{ipaddr}/{cidr}</b>\nGateway: <b>{gwaddr}</b>\nNetmask: <b>{netmask}</b>";
           format-linked = "󰈀 {ifname} (No IP)";
           format-disconnected = "󰖪";
@@ -196,23 +196,10 @@
       }
     ];
 
-    style = with config.colorScheme.palette; /* css */ ''
-      @define-color base00 #${base00};
-      @define-color base01 #${base01};
-      @define-color base02 #${base02};
-      @define-color base03 #${base03};
-      @define-color base04 #${base04};
-      @define-color base05 #${base05};
-      @define-color base06 #${base06};
-      @define-color base07 #${base07};
-      @define-color base08 #${base08};
-      @define-color base09 #${base09};
-      @define-color base0A #${base0A};
-      @define-color base0B #${base0B};
-      @define-color base0C #${base0C};
-      @define-color base0D #${base0D};
-      @define-color base0E #${base0E};
-      @define-color base0F #${base0F};
+    style = with config.lib.graphideTheme; /* css */ ''
+      ${lib.concatStrings (map (name: "@define-color ${name} ${c.${name}};\n")
+        [ "page" "raised" "secondary" "text" "muted" "rule" "link" "error" "warning" ])}
+      * { font-family: "${fonts.ui.family}", "${fonts.glyphs.family}"; font-size: ${toString (fonts.ui.size + 4)}px; }
       ${builtins.readFile (./. + "/style.css")}
     '';
   };
