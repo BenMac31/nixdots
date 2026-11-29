@@ -189,11 +189,6 @@ in
               "tabbrowser-tabs"
             ];
             "browser.toolbars.bookmarks.visibility" = if cfg.showBookmarksBar then "always" else "never";
-            # 0 is dark, 1 light: the chrome follows the shell's ground.
-            "browser.theme.toolbar-theme" = if config.lib.graphideTheme.dark then 0 else 1;
-            "browser.theme.content-theme" = if config.lib.graphideTheme.dark then 0 else 1;
-            "ui.systemUsesDarkTheme" = if config.lib.graphideTheme.dark then 1 else 0;
-            "extensions.activeThemeID" = "firefox-compact-${if config.lib.graphideTheme.dark then "dark" else "light"}@mozilla.org";
             "media.eme.enabled" = true;
             "browser.ml.enable" = true;
           };

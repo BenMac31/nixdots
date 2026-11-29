@@ -7,6 +7,12 @@
       enable = true;
       browser = "librewolf";
       colours = lib.mkIf config.browser.enable config.browser.colours;
+      # The browser's own widgets and type take the theme's ground, face and
+      # size (points to CSS pixels); what a page gets for sans-serif is
+      # browser.fonts.sans.
+      scheme = lib.mkIf config.browser.enable (if config.lib.graphideTheme.dark then "dark" else "light");
+      families = lib.mkIf config.browser.enable { ui = [ config.lib.graphideTheme.fonts.ui.family ]; };
+      size = lib.mkIf config.browser.enable (config.lib.graphideTheme.fonts.ui.size * 4 / 3);
       darkSites = false;
       tridactyl.enable = lib.mkDefault config.browser.vimKeys;
       tridactyl.extraConfig = /*vim*/ ''
