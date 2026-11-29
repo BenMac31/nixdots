@@ -1,6 +1,6 @@
 --- a/Bar.qml
 +++ b/Bar.qml
-@@ -240,14 +240,6 @@
+@@ -248,14 +248,6 @@
          }
          Stop {}
  
@@ -118,7 +118,7 @@
              else if (!launcher.accountsMode && !launcher.growthMode && !launcher.workMode) Qt.callLater(launcher.refresh);
          }
      }
-@@ -470,7 +452,7 @@
+@@ -540,7 +522,7 @@
          ColumnLayout {
              anchors { fill: parent; margins: 16 }
              spacing: 12
@@ -127,7 +127,7 @@
              Masthead { title: launcher.dmenuMode ? "Choose" : "" }
              Well {
                  id: search
-@@ -947,132 +929,10 @@
+@@ -1085,132 +1067,10 @@
                  Action { visible: launcher.artifactsMode && launcher.artifactIndex !== ""; text: "Index"; onClicked: { Desktop.run(["xdg-open", launcher.artifactIndex]); Desktop.setLauncherMode(""); } }
              }
          }
@@ -277,7 +277,7 @@
          .concat(Desktop.commitsRepo !== "" ? [{mode: "commits", name: "Commits"}] : [])
 --- a/qmldir
 +++ b/qmldir
-@@ -55,3 +55,6 @@
+@@ -56,3 +56,6 @@
  singleton Seismograph 1.0 Seismograph.qml
  singleton TodoState 1.0 TodoState.qml
  singleton TodoTheme 1.0 TodoTheme.qml
@@ -286,7 +286,7 @@
 +PomodoroOverlay 1.0 PomodoroOverlay.qml
 --- a/QuickSettings.qml
 +++ b/QuickSettings.qml
-@@ -164,8 +164,8 @@
+@@ -201,8 +201,8 @@
          visible: Desktop.pomodoroEnabled
          name: "Focus"
          title: Desktop.pomodoro

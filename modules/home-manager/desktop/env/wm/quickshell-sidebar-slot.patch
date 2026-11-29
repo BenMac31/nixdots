@@ -46,11 +46,11 @@
      color: Qt.alpha(style["color.background"] || Theme.raised, style["background.opacity"] === undefined ? 1 : style["background.opacity"])
      readonly property int side: style["padding.side"]
  
--    Rectangle {
+-    Rule {
 -        visible: panel.style["edge"] === "line"
+-        vertical: true
 -        anchors { top: parent.top; bottom: parent.bottom }
 -        x: panel.left ? parent.width - width : 0
--        width: 1
 -        color: panel.style["color.edge"]
 +    NeatLine {
 +        anchors.fill: parent
