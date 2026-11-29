@@ -80,7 +80,7 @@ ColumnLayout {
                 Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     width: parent.width * Math.max(0, Math.min(1, 1 - panel.timer.remaining / panel.timer.total))
-                    height: 3
+                    height: 2
                     color: panel.timer.running ? Theme.accent : Theme.grey
                 }
             }
@@ -106,8 +106,21 @@ ColumnLayout {
                 color: Theme.text
                 placeholderTextColor: Theme.muted
                 font { family: Theme.serif; weight: Theme.weight; pixelSize: 16 }
-                padding: 10
-                background: Rectangle { color: Theme.sunken; border.color: focusLabel.activeFocus ? Theme.accent : Theme.rule }
+                leftPadding: 12
+                rightPadding: 12
+                selectionColor: Theme.secondary
+                selectedTextColor: Theme.text
+                // The launcher's line to type on: the sunken ground over a
+                // hairline that takes the ink while it has the keyboard.
+                background: Rectangle {
+                    color: Theme.sunken
+                    Rectangle {
+                        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                        height: 1
+                        color: focusLabel.activeFocus ? Theme.text : Theme.rule
+                        Behavior on color { ColorAnimation { duration: Motion.quick } }
+                    }
+                }
                 enabled: PomodoroState.ready
                 onEditingFinished: { if (text !== panel.timer.task) PomodoroState.send({action: "task", task: text}); }
                 onAccepted: {
@@ -146,7 +159,12 @@ ColumnLayout {
             }
             Rule {}
             Heading { text: "Recent focus sessions" }
-            Caption { visible: panel.timer.history.length === 0; text: "Your completed sessions will appear here." }
+            Row {
+                visible: panel.timer.history.length === 0
+                spacing: 8
+                EndMark { anchors.verticalCenter: parent.verticalCenter }
+                Caption { text: "Your completed sessions will appear here."; wrapMode: Text.NoWrap }
+            }
             Repeater {
                 model: panel.timer.history
                 RowLayout {
@@ -162,9 +180,10 @@ ColumnLayout {
     Caption { visible: PomodoroState.error !== ""; text: PomodoroState.error; color: Theme.warning; Layout.fillWidth: true }
     Rule {}
     RowLayout {
-        KeyHint { keys: ["Ctrl", "Enter"]; text: "start or pause" }
+        Layout.fillWidth: true
+        spacing: 16
+        KeyHint { keys: ["Ctrl", "↵"]; text: "starts or pauses" }
         KeyHint { keys: ["Shift", "Tab"]; text: "next place" }
         Item { Layout.fillWidth: true }
-        KeyHint { keys: ["Esc"]; text: "close" }
     }
 }
