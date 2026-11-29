@@ -11,7 +11,7 @@ QtObject {
     property bool ready: false
     property string error: ""
     readonly property string clock: Math.floor(state.remaining / 60).toString().padStart(2, "0") + ":" + (state.remaining % 60).toString().padStart(2, "0")
-    readonly property string summary: state.label + " " + clock + (state.running ? "" : " · paused")
+    readonly property string summary: state.label + " " + clock + (state.running ? "" : ", paused")
     function send(command) {
         if (ready) worker.write(JSON.stringify(command) + "\n");
     }
