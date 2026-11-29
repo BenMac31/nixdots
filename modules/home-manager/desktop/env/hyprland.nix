@@ -219,11 +219,20 @@ in
           };
         };
 
-        # Gaps, border width, square corners and no shadow or blur come from
-        # programs.graphide-shell.hyprland.decoration; here only the inks.
+        # The brand's frame: a hairline, square, with no shadow or blur. The
+        # shell forces the same (programs.graphide-shell.hyprland.decoration),
+        # so a host without it is framed no differently.
         # The focused window is the live one, so it alone takes the accent;
         # the others are framed as the shell frames a panel.
+        decoration = {
+          rounding = 0;
+          shadow.enabled = false;
+          blur.enabled = false;
+        };
         general = with config.colorScheme.palette; {
+          gaps_in = 6;
+          gaps_out = 12;
+          border_size = 1;
           "col.active_border" = "rgb(${base0C})";
           "col.inactive_border" = "rgb(${rule})";
           "col.nogroup_border_active" = "rgb(${base0F})";
