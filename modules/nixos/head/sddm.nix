@@ -8,6 +8,8 @@ let
     General = lib.mapAttrs (_: v: ''"${v}"'') {
       inherit (ink) page text muted rule accent error;
       face = "EB Garamond";
+      # The login asks the reader for a finger before it looks at the password.
+      fingerprint = lib.boolToString config.services.fprintd.enable;
     };
   };
   theme = pkgs.runCommand "sddm-theme-graphide" { nativeBuildInputs = [ pkgs.resvg ]; } ''

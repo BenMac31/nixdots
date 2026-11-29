@@ -11,6 +11,10 @@ Rectangle {
     property int session: sessionModel.lastIndex
     property var sessions: []
     property bool failed: false
+    // The login's own last words: where there is a fingerprint reader it asks
+    // for a finger before the password is looked at, and says so here.
+    property string notice: ""
+    readonly property bool reader: config.fingerprint === "true"
     property date now: new Date()
     // The last user, as the old theme forced; the first one if there is none yet.
     readonly property string user: userModel.lastUser !== "" ? userModel.lastUser : users.count ? users.itemAt(0).name : ""
@@ -31,6 +35,8 @@ Rectangle {
     }
     Connections {
         target: sddm
+        // A refusal's words come first and the failure after them.
+        function onInformationMessage(message) { root.notice = message; root.failed = false; }
         function onLoginFailed() { password.text = ""; root.failed = true; password.forceActiveFocus(); }
     }
 
@@ -57,7 +63,7 @@ Rectangle {
         font.family: config.face
         font.weight: Font.Medium
         font.pixelSize: 8 * root.u
-        font.letterSpacing: -0.015 * font.pixelSize
+        font.letterSpacing: -0.015 * 8 * root.u
         font.features: { "lnum": 1 }
     }
     Words {
@@ -85,7 +91,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             x: root.u / 2
             visible: !password.text.length
-            text: root.user !== "" ? "Password for " + root.user : "Password"
+            text: root.reader ? "Password or fingerprint" : root.user !== "" ? "Password for " + root.user : "Password"
         }
         TextInput {
             id: password
@@ -102,9 +108,10 @@ Rectangle {
             font.pixelSize: root.u
             focus: true
             clip: true
-            onTextEdited: root.failed = false
-            Keys.onReturnPressed: sddm.login(root.user, text, root.session)
-            Keys.onEnterPressed: sddm.login(root.user, text, root.session)
+            function send() { root.failed = false; root.notice = ""; sddm.login(root.user, text, root.session); }
+            onTextEdited: if (root.failed) { root.failed = false; root.notice = ""; }
+            Keys.onReturnPressed: send()
+            Keys.onEnterPressed: send()
         }
         Row {
             readonly property real dot: Math.round(0.16 * field.height)
@@ -121,9 +128,10 @@ Rectangle {
         x: 6 * root.u
         anchors.verticalCenter: parent.verticalCenter
         anchors.verticalCenterOffset: 5 * root.u
-        visible: root.failed
-        text: "The password was not accepted."
-        color: config.error
+        visible: text !== ""
+        text: root.notice !== "" ? root.notice : root.failed ? "The password was not accepted." : ""
+        textFormat: Text.PlainText
+        color: root.failed ? config.error : config.muted
     }
 
     Image {
