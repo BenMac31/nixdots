@@ -101,22 +101,6 @@
         "type": "github"
       }
     },
-    "fcitx5-gruvbox": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1611409392,
-        "narHash": "sha256-UZc6UTpodxP3pJ6q58FZsJaHr1Wwl/NLYYmo22QYmNk=",
-        "owner": "ayamir",
-        "repo": "fcitx5-gruvbox",
-        "rev": "80bd3ab4c723fc6fcc4a222b6cede6f8337eedda",
-        "type": "github"
-      },
-      "original": {
-        "owner": "ayamir",
-        "repo": "fcitx5-gruvbox",
-        "type": "github"
-      }
-    },
     "firefox-css-hacks": {
       "flake": false,
       "locked": {
@@ -255,11 +239,11 @@
         "nixpkgs-matrixserv": "nixpkgs-matrixserv"
       },
       "locked": {
-        "lastModified": 1795734725,
-        "narHash": "sha256-SPCNAGfYw4mJ2wxhg8mYaMfd0q19NlP/JE8uf4hYvPw=",
+        "lastModified": 1795923189,
+        "narHash": "sha256-BmF27sdv5Nu/T5gC2NlPfNICKfld4Gl+SYjp/7JF8Mw=",
         "ref": "refs/heads/master",
-        "rev": "3b167e473fc965c2c9496d2076cb13f3ede650b7",
-        "revCount": 3805,
+        "rev": "a4ff5162c8dc22f9cde36c4cd686b0549ee77c92",
+        "revCount": 3914,
         "type": "git",
         "url": "ssh://git@github.com/GraphideHQ/graphide-tools"
       },
@@ -282,22 +266,6 @@
       "original": {
         "type": "git",
         "url": "ssh://git@github.com/GraphideHQ/graphide-website"
-      }
-    },
-    "gruvbox-kvantum": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1727610972,
-        "narHash": "sha256-o3EEpd8fsrKPNA6TmiK7KLxy6hld+MpSrtLAKPhtJOE=",
-        "owner": "isouravgope",
-        "repo": "Gruvbox-Kvantum",
-        "rev": "29ba1f05affba26ef0e718de6ddb96c21ccd182e",
-        "type": "github"
-      },
-      "original": {
-        "owner": "isouravgope",
-        "repo": "Gruvbox-Kvantum",
-        "type": "github"
       }
     },
     "home-manager": {
@@ -501,11 +469,11 @@
     },
     "nixpkgs-matrixserv": {
       "locked": {
-        "lastModified": 1795370043,
-        "narHash": "sha256-s/0jq8usZtLVOolYBwmyUmd3JsfAu7w3FU+a0dgMqSY=",
+        "lastModified": 1795502373,
+        "narHash": "sha256-CiSQ3/bsP5gXG2SQzOgwhqwl9MkBRhQQqJd3YmpaYL4=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "0dc498bfe49baeb18b0f9891e800b53bb2603193",
+        "rev": "5b31ff946309736077f0c4ee23bb85d0a0a1c181",
         "type": "github"
       },
       "original": {
@@ -604,11 +572,9 @@
     "root": {
       "inputs": {
         "claude-code": "claude-code",
-        "fcitx5-gruvbox": "fcitx5-gruvbox",
         "firefox-css-hacks": "firefox-css-hacks",
         "graphide-tools": "graphide-tools",
         "graphide-website": "graphide-website",
-        "gruvbox-kvantum": "gruvbox-kvantum",
         "home-manager": "home-manager",
         "lanzaboote": "lanzaboote",
         "nix-colors": "nix-colors",
