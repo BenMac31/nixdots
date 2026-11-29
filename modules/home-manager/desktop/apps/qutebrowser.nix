@@ -34,34 +34,41 @@ in
           "qa" = "quit --save --all";
         };
         
-        "colors" = {
-          "hints.bg" = config.colorScheme.palette.base08;
-          "hints.fg" = config.colorScheme.palette.base05;
-          "statusbar.normal.bg" = config.colorScheme.palette.base00;
-          "statusbar.normal.fg" = config.colorScheme.palette.base05;
-          "statusbar.insert.bg" = config.colorScheme.palette.base0D;
-          "statusbar.insert.fg" = config.colorScheme.palette.base00;
-          "statusbar.command.bg" = config.colorScheme.palette.base08;
-          "statusbar.command.fg" = config.colorScheme.palette.base00;
-          "statusbar.caret.bg" = config.colorScheme.palette.base0B;
-          "statusbar.caret.fg" = config.colorScheme.palette.base00;
-          "statusbar.progress.bg" = config.colorScheme.palette.base0D;
-          "tabs.selected.even.bg" = config.colorScheme.palette.base0D;
-          "tabs.selected.even.fg" = config.colorScheme.palette.base00;
-          "tabs.selected.odd.bg" = config.colorScheme.palette.base0D;
-          "tabs.selected.odd.fg" = config.colorScheme.palette.base00;
-          "tabs.even.bg" = config.colorScheme.palette.base00;
-          "tabs.even.fg" = config.colorScheme.palette.base03;
-          "tabs.odd.bg" = config.colorScheme.palette.base00;
-          "tabs.odd.fg" = config.colorScheme.palette.base03;
-          "tabs.pinned.even.bg" = config.colorScheme.palette.base03;
-          "tabs.pinned.even.fg" = config.colorScheme.palette.base01;
-          "tabs.pinned.odd.bg" = config.colorScheme.palette.base03;
-          "tabs.pinned.odd.fg" = config.colorScheme.palette.base01;
-          "tabs.selected.inactive.even.bg" = config.colorScheme.palette.base0D;
-          "tabs.selected.inactive.even.fg" = config.colorScheme.palette.base00;
-          "tabs.selected.inactive.odd.bg" = config.colorScheme.palette.base0D;
-          "tabs.selected.inactive.odd.fg" = config.colorScheme.palette.base00;
+        # A tab, a mode or a hint is chosen or live in the teal; the rest is ink.
+        "colors" = with config.lib.graphideTheme.c; {
+          "hints.bg" = raised;
+          "hints.fg" = text;
+          "hints.match.fg" = link;
+          "statusbar.normal.bg" = page;
+          "statusbar.normal.fg" = text;
+          "statusbar.insert.bg" = secondary;
+          "statusbar.insert.fg" = text;
+          "statusbar.command.bg" = raised;
+          "statusbar.command.fg" = text;
+          "statusbar.caret.bg" = secondary;
+          "statusbar.caret.fg" = text;
+          "statusbar.progress.bg" = accent;
+          "tabs.bar.bg" = raised;
+          "tabs.selected.even.bg" = page;
+          "tabs.selected.even.fg" = text;
+          "tabs.selected.odd.bg" = page;
+          "tabs.selected.odd.fg" = text;
+          "tabs.even.bg" = raised;
+          "tabs.even.fg" = muted;
+          "tabs.odd.bg" = raised;
+          "tabs.odd.fg" = muted;
+          "tabs.indicator.start" = accent;
+          "tabs.indicator.stop" = accent;
+          "tabs.indicator.error" = error;
+          "tabs.pinned.even.bg" = raised;
+          "tabs.pinned.even.fg" = text;
+          "tabs.pinned.odd.bg" = raised;
+          "tabs.pinned.odd.fg" = text;
+          "tabs.selected.inactive.even.bg" = page;
+          "tabs.selected.inactive.even.fg" = text;
+          "tabs.selected.inactive.odd.bg" = page;
+          "tabs.selected.inactive.odd.fg" = text;
+          "webpage.preferred_color_scheme" = if config.lib.graphideTheme.dark then "dark" else "light";
         };
         
         "content" = {
@@ -75,15 +82,15 @@ in
         "editor.command" = ["foot" "nvim" "{file}"];
         
         "fonts" = {
-          "default_family" = config.colorScheme.fonts.primary;
-          "default_size" = "12pt";
-          "monospace" = config.colorScheme.fonts.monospace;
+          "default_family" = config.lib.graphideTheme.fonts.ui.family;
+          "default_size" = "${toString config.lib.graphideTheme.fonts.ui.size}pt";
+          "monospace" = config.lib.graphideTheme.fonts.mono.family;
         };
         
         "hints" = {
           "auto_follow" = "always";
           "auto_follow_timeout" = 0;
-          "border" = config.colorScheme.palette.base0D;
+          "border" = "1px solid ${config.lib.graphideTheme.c.rule}";
           "chars" = "asdfghjkl";
           "mode" = "letter";
         };

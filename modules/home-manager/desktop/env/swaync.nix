@@ -33,170 +33,92 @@
       scripts = {};
     };
 
-    style = with config.colorScheme.palette; ''
+    # The shell's notes when the shell is not here: an inset on the page's
+    # ground in one hairline, square and opaque, the teal for the action.
+    style = let t = config.lib.graphideTheme; in with t.c; ''
       * {
-        font-family: "JetBrainsMono Nerd Font Mono";
-        font-size: 12pt;
-        transition: 200ms ease;
+        font-family: "${t.fonts.ui.family}";
+        font-weight: 500;
+        font-size: ${toString (t.fonts.ui.size + 1)}pt;
+        border-radius: 0;
+        box-shadow: none;
+        text-shadow: none;
       }
 
-      /* ── Notification Popups ─────────────────────────────────── */
-
-      .notification-row {
-        outline: none;
-        margin: 8px 8px 0;
-      }
-
-      .notification-row:last-child {
-        margin-bottom: 8px;
-      }
+      .notification-row { outline: none; margin: 8px 8px 0; }
+      .notification-row:last-child { margin-bottom: 8px; }
 
       .notification {
-        border-radius: 20px;
-        border: 2px solid #${base0C};
-        background: alpha(#${base00}, 0.92);
+        border: 1px solid ${rule};
+        background: ${raised};
         padding: 0;
       }
 
       .notification-default-action {
         margin: 0;
         padding: 12px;
-        border-radius: 20px;
-        color: #${base05};
+        color: ${text};
         background: transparent;
       }
+      .notification-default-action:hover { background: ${secondary}; }
 
-      .notification-default-action:hover {
-        background: alpha(#${base02}, 0.6);
-      }
-
-      .notification-default-action:not(:only-child) {
-        border-radius: 20px 20px 0 0;
-      }
-
-      .notification-content image {
-        border-radius: 12px;
-        margin-right: 8px;
-      }
-
-      .summary {
-        font-weight: bold;
-        color: #${base06};
-      }
-
-      .body {
-        color: #${base05};
-      }
-
-      .app-name,
-      .time {
-        color: #${base03};
-      }
+      .summary { color: ${text}; font-weight: 600; }
+      .body { color: ${soft}; }
+      .app-name, .time { color: ${muted}; font-style: italic; }
 
       .close-button {
-        border-radius: 50%;
         background: transparent;
-        color: #${base04};
+        color: ${muted};
         border: none;
         padding: 4px;
         min-width: 24px;
         min-height: 24px;
       }
+      .close-button:hover { background: ${secondary}; color: ${text}; }
 
-      .close-button:hover {
-        background: #${base08};
-        color: #${base00};
-      }
-
-      /* Urgency accents */
-      .urgency-low    .notification { border-color: #${base0C}; }
-      .urgency-normal .notification { border-color: #${base0C}; }
-      .urgency-critical .notification {
-        border-color: #${base08};
-        background: alpha(#${base00}, 0.97);
-      }
+      /* A real failure only: the frame takes the red, the type stays its size. */
+      .urgency-critical .notification { border-color: ${error}; }
 
       .notification-action {
         border: none;
-        border-top: 1px solid alpha(#${base03}, 0.4);
-        border-radius: 0;
+        border-top: 1px solid ${rule};
         background: transparent;
-        color: #${base0C};
+        color: ${link};
         padding: 8px 12px;
       }
+      .notification-action:hover { background: ${secondary}; }
 
-      .notification-action:last-child {
-        border-radius: 0 0 18px 18px;
-      }
-
-      .notification-action:hover {
-        background: alpha(#${base02}, 0.6);
-        color: #${base06};
-      }
-
-      /* ── Control Centre (panel) ──────────────────────────────── */
-
-      notificationwindow,
-      blankwindow,
-      .blank-window {
-        background: transparent;
-        box-shadow: none;
-      }
+      notificationwindow, blankwindow, .blank-window { background: transparent; }
 
       .control-center {
-        background: alpha(#${base00}, 0.92);
-        border: 2px solid #${base0C};
-        border-radius: 20px;
+        background: ${page};
+        border: 1px solid ${rule};
         padding: 15px;
         min-width: 480px;
       }
-
-      .control-center-list {
-        background: transparent;
-      }
+      .control-center-list { background: transparent; }
 
       .control-center-dnd {
-        background: #${base01};
-        border-radius: 12px;
-        padding: 4px;
+        background: ${sunken};
+        border: 1px solid ${rule};
+        padding: 2px;
         margin-bottom: 10px;
       }
-
-      .control-center-dnd slider {
-        background: #${base0C};
-        border-radius: 12px;
-        min-width: 40px;
-      }
-
-      .control-center-dnd:checked {
-        background: alpha(#${base0C}, 0.15);
-      }
-
-      .control-center-dnd:checked slider {
-        background: #${base0C};
-      }
+      .control-center-dnd slider { background: ${muted}; min-width: 40px; }
+      .control-center-dnd:checked { background: ${sunken}; }
+      .control-center-dnd:checked slider { background: ${accent}; }
 
       .control-center-clear-all {
-        background: #${base01};
-        border: 2px solid #${base0C};
-        border-radius: 12px;
-        color: #${base05};
+        background: ${raised};
+        border: 1px solid ${rule};
+        color: ${text};
         padding: 8px 16px;
         margin-top: 10px;
       }
+      .control-center-clear-all:hover { background: ${secondary}; }
 
-      .control-center-clear-all:hover {
-        background: #${base02};
-        color: #${base06};
-      }
-
-      .control-center .notification-row {
-        margin: 0 0 8px;
-      }
-
-      .control-center .notification-row:last-child {
-        margin-bottom: 0;
-      }
+      .control-center .notification-row { margin: 0 0 8px; }
+      .control-center .notification-row:last-child { margin-bottom: 0; }
     '';
   };
 }

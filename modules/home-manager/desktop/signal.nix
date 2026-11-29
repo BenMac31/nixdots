@@ -1,7 +1,8 @@
 { lib, config, pkgs, ... }:
 let
   p = config.colorScheme.palette;
-  accent = if config.desktop.verdigris.enable then p.base0C else p.base0D;
+  accent = p.base0C;
+  dark = config.lib.graphideTheme.dark;
   asarLib = pkgs.writeTextDir "asar.py" (builtins.readFile ./asar.py);
 
   themePatcher = pkgs.writeText "signal-theme-patch.py" ''
@@ -10,6 +11,8 @@ let
 
     ASAR = sys.argv[1]
     PALETTE = ${builtins.toJSON (p // { inherit accent; })}
+    # Signal's own theme for the shell's ground is the one recoloured.
+    DARK = ${if dark then "True" else "False"}
 
     COLOR_MAP = {
         "#121212": "#${p.base00}",
@@ -69,9 +72,11 @@ let
                         break
                 j += 1
             block = css[brace:j + 1]
-            if is_dark:
+            if is_dark and DARK:
                 for old, new in REPLACEMENTS:
                     block = re.sub(re.escape(old) + r"(?![0-9a-fA-F])", new, block)
+            elif not is_dark and not DARK:
+                block = re.sub(r"#[0-9a-fA-F]{3,8}(?![0-9a-fA-F])", lambda m: remap(m.group(0)), block)
             result.append(selector)
             result.append(block)
             i = j + 1
@@ -142,14 +147,18 @@ let
             return (L, num(parts[1]), num(parts[2]), alpha)
         return None
 
-    # Signal's dark greys, each pinned to the palette grey it stands in for.
+    # Signal's greys, each pinned to the palette ink or ground it stands in
+    # for. On the light ground white is the card and near-white the page.
     GREY_RAMP = [
         (hex_to_oklab(src)[0], hex_to_oklab(PALETTE[dst]))
-        for src, dst in (
+        for src, dst in ((
             ("1b1b1b", "base00"), ("3b3b3b", "base01"), ("545454", "base02"),
             ("5e5e5e", "base03"), ("848484", "base04"), ("dedede", "base05"),
             ("ffffff", "base06"),
-        )
+        ) if DARK else (
+            ("1b1b1b", "base05"), ("5e5e5e", "base04"), ("b9b9b9", "base03"),
+            ("e9e9e9", "base02"), ("f6f6f6", "base00"), ("ffffff", "base01"),
+        ))
     ]
 
     HUES = [
@@ -202,9 +211,11 @@ let
                 k += 1
             args = split_args(css[j + len("light-dark("):k - 1])
             out.append(css[i:j])
-            if len(args) == 2:
+            if len(args) == 2 and DARK:
                 lead = args[1][:len(args[1]) - len(args[1].lstrip())]
                 out.append(f"light-dark({args[0]},{lead}{remap(args[1])})")
+            elif len(args) == 2:
+                out.append(f"light-dark({remap(args[0])},{args[1]})")
             else:
                 out.append(css[j:k])
             i = k

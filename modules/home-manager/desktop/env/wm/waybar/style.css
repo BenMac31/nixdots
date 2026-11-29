@@ -1,16 +1,17 @@
-@define-color bar-bg rgba(0, 0, 0, 0);
-/* Keep transparent */
+/* The brand's page in a line: one ground, ink for what is read, muted for
+   what is about it, the teal once for the current workspace. Square, opaque,
+   a hairline under the bar and around a tooltip. */
 * {
   border: none;
-  border-radius: 0px;
-  font-family: "JetBrainsMono Nerd Font";
-  font-weight: bold;
-  font-size: 15px;
+  border-radius: 0;
+  font-weight: 500;
   min-height: 13px;
 }
 
 window#waybar {
-  background-color: rgba(0, 0, 0, 0);
+  background-color: @page;
+  border-bottom: 1px solid @rule;
+  color: @text;
 }
 
 #battery,
@@ -26,124 +27,43 @@ window#waybar {
 #custom-pomodoro,
 #custom-right,
 #custom-left {
-  color: @base06;
-  background: @base00;
+  color: @text;
+  background: @page;
   margin: 4px 0;
-  opacity: 1;
-  border: 0 solid @base00;
+  padding-left: 0;
+  padding-right: 19px;
 }
 
 tooltip {
-  background: @base00;
-  color: @base07;
-  border-radius: 22px;
-  border-width: 2px;
-  border-style: solid;
-  border-color: @base01;
+  background: @raised;
+  color: @text;
+  border: 1px solid @rule;
 }
 
 #workspaces button {
   box-shadow: none;
-  background: @base00;
   text-shadow: none;
-  padding: 0;
-  border-radius: 9px;
-  margin-top: 3px;
-  margin-bottom: 3px;
-  padding-left: 5px;
-  padding-right: 6px;
-  margin-left: 6px;
-  margin-right: 3px;
-  color: @base04;
+  background: @page;
+  color: @muted;
+  padding: 0 6px 0 5px;
+  margin: 3px 3px 3px 6px;
 }
 
 #workspaces button.active {
-  background: @base01;
-  color: @base0E;
+  color: @link;
+  border-bottom: 1px solid @link;
 }
 
 #workspaces button:hover {
-  background: @base01;
-  border: none;
+  background: @secondary;
 }
 
-#workspaces {
-  padding-left: 0px;
-  padding-right: 3px;
-}
-
-#custom-rofi {
-  color: @base08;
-  padding-left: 0;
-  padding-right: 10px;
-}
-
-#temperature {
-  color: @base0C;
-  padding-left: 0;
-  padding-right: 19px;
-}
-
-#temperature.critical {
-  color: @base08;
-  padding-left: 0;
-  padding-right: 19px;
-}
-
-#backlight {
-  color: @base0A;
-  padding-left: 0;
-  padding-right: 19px;
-}
-
-#pulseaudio {
-  color: @base0E;
-  padding-left: 0;
-  padding-right: 19px;
-}
-
-#battery {
-  color: @base0D;
-  padding-left: 0;
-  padding-right: 0;
-}
-
-#tray {
-  padding-left: 0;
-  padding-right: 19px;
-}
-
-#network {
-  padding-left: 0;
-  padding-right: 19px;
-}
-
-#clock {
-  color: @base0E;
-  padding-left: 0;
-  padding-right: 0;
-}
-
-#mpris {
-  color: @base0E;
-  padding-left: 0;
-  padding-right: 19px;
-}
-
-#custom-pomodoro {
-  color: @base08;
-  padding-left: 0;
-  padding-right: 19px;
-}
-
-#custom-right {
-  margin-right: 9px;
-  padding-right: 3px;
-  border-radius: 0 22px 22px 0;
-}
-
-#custom-left {
-  margin-left: 9px;
-  padding-left: 3px;
-  border-radius: 22px 0 0 22px;
-}
+#custom-rofi { padding-right: 10px; }
+#temperature.critical,
+#battery.critical { color: @error; }
+#battery.warning { color: @warning; }
+#mpris.paused { color: @muted; }
+#battery,
+#clock { padding-right: 0; }
+#custom-right { margin-right: 9px; padding-right: 3px; }
+#custom-left { margin-left: 9px; padding-left: 3px; }

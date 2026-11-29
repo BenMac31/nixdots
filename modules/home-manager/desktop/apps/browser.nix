@@ -45,8 +45,8 @@ in
       description = "Domains whose cookies survive closing the browser.";
     };
     fonts = {
-      sans = mkOption { type = types.str; default = "Inter"; };
-      monospace = mkOption { type = types.str; default = "JetBrains Mono"; };
+      sans = mkOption { type = types.str; default = config.lib.graphideTheme.fonts.sans.family; };
+      monospace = mkOption { type = types.str; default = config.lib.graphideTheme.fonts.mono.family; };
     };
     colours = mkOption {
       type = types.attrsOf types.str;
@@ -106,6 +106,25 @@ in
   };
 
   config = lib.mkIf (config.desktop.enable && cfg.enable) {
+    # The app's tokens that the browsers' chrome reads, on the shell's ground.
+    # The colour at an alpha is written `#rrggbb/0.35`, as the app's look does.
+    browser.colours = lib.mapAttrs (_: lib.mkDefault) (with config.lib.graphideTheme.c; {
+      inherit page raised sunken text muted warning error accent;
+      chrome = page; field = sunken; bright = text; faint = grey;
+      hairline = rule; selection = secondary; selected-text = "${accent}/0.3";
+      accent-soft = link; accent-strong = bright; on-accent = onAccent; success = good;
+      shadow = "${page}/0"; scrim = "${page}/0.6";
+      button-rest = muted; button-hover = "${text}/0.04"; button-held = "${text}/0.08";
+      button-primary = accent; button-primary-hover = bright; button-primary-held = accentSoft;
+      dock-sidebar = raised; dock-sidebar-text = text; dock-sidebar-border = rule;
+      dock-sidebar-hover = secondary; dock-sidebar-active = secondary;
+      mode-normal = accent; mode-normal-ink = onAccent;
+      mode-insert = secondary; mode-insert-ink = text;
+      mode-visual = addBg; mode-visual-ink = text;
+      mode-command = textBg; mode-command-ink = text;
+      mode-other = warning; mode-other-ink = page;
+      mode-replace = deleteBg; mode-replace-ink = red;
+    });
     assertions = [{
       assertion = builtins.hasAttr cfg.search.default cfg.search.engines;
       message = "browser.search.default must name an entry in browser.search.engines.";

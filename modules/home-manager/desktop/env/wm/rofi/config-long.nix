@@ -7,7 +7,7 @@
       width: 50%;
     }
     entry {
-      placeholder: "🔎 Search       ";
+      placeholder: "Search";
     }
     listview {
       columns: 1;

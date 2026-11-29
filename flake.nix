@@ -20,8 +20,6 @@
     nix-flatpak.url = "github:gmodena/nix-flatpak";
     nix-colors.url = "github:misterio77/nix-colors";
     firefox-css-hacks = { url = "github:MrOtherGuy/firefox-csshacks"; flake = false; };
-    fcitx5-gruvbox = { url = "github:ayamir/fcitx5-gruvbox"; flake = false; };
-    gruvbox-kvantum = { url = "github:isouravgope/Gruvbox-Kvantum"; flake = false; };
     waybar-pomodoro = { url = "github:Andeskjerf/waybar-module-pomodoro"; flake = false; };
 
     # Private, so SSH rather than `github:`, which would need an API token.

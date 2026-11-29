@@ -1,35 +1,28 @@
 { lib, config, ... }:
+let
+  t = config.lib.graphideTheme;
+  bare = lib.removePrefix "#";
+in
 {
   programs.foot = lib.mkIf config.programs.foot.enable {
     server.enable = true;
     settings = {
       main = {
-        font = if config.desktop.verdigris.enable then "JetBrains Mono:size=10" else "FiraCodeNerdFont-Regular:size=10";
+        font = "${t.fonts.mono.family}:size=${toString t.fonts.mono.size}";
         dpi-aware = true;
       };
-      colors = with config.colorScheme.palette; {
-        regular0 = "${base00}";
-        regular1 = "${base08}";
-        regular2 = "${base0B}";
-        regular3 = "${base0A}";
-        regular4 = "${base0D}";
-        regular5 = "${base0E}";
-        regular6 = "${base0C}";
-        regular7 = "${base05}";
-        bright0 = "${base03}";
-        bright1 = "${base08}";
-        bright2 = "${base0B}";
-        bright3 = "${base0A}";
-        bright4 = "${base0D}";
-        bright5 = "${base0E}";
-        bright6 = "${base0C}";
-        bright7 = "${base07}";
-        alpha = if config.desktop.verdigris.enable then 0.90 else 0.8;
-        background = "${base00}";
-        foreground = "${base05}";
-        flash = "${base0A}";
+      colors = with t.c; {
+        alpha = 1;
+        background = bare page;
+        foreground = bare text;
+        selection-background = bare secondary;
+        selection-foreground = bare text;
+        cursor = "${bare onAccent} ${bare accent}";
+        urls = bare link;
+        flash = bare warning;
         flash-alpha = 0.4;
-      };
+      } // lib.listToAttrs (lib.imap0 (i: v:
+        lib.nameValuePair (if i < 8 then "regular${toString i}" else "bright${toString (i - 8)}") (bare v)) t.ansi);
     };
   };
 }

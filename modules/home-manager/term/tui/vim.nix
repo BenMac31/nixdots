@@ -29,6 +29,16 @@
       pkgs.luajitPackages.magick
       pkgs.clang-tools
     ];
+    # The colourscheme in confs/nvim reads the theme from here: that folder
+    # is linked live from the checkout, so Nix cannot write into it.
+    xdg.dataFile."nvim/site/lua/graphide/palette.lua" = lib.mkIf config.desktop.graphideTheme.enable {
+      text = let t = config.lib.graphideTheme; in ''
+        return {
+          dark = ${lib.boolToString t.dark},
+        ${lib.concatStrings (lib.mapAttrsToList (k: v: "  [\"${k}\"] = \"${v}\",\n") t.c)}  ansi = { ${lib.concatMapStrings (v: "\"${v}\", ") t.ansi}},
+        }
+      '';
+    };
     xdg.configFile.nvim = lib.mkIf (lib.elem flakeAttr [ "nixWorks" "nixUltra" ]) {
       source = config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/nixos/confs/nvim";
     };

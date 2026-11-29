@@ -8,7 +8,6 @@ in
   dconf = {
     enable = lib.mkIf gnomeEnabled true;
     settings = lib.mkIf gnomeEnabled {
-      "org/gnome/desktop/interface".color-scheme = "prefer-dark";
       "org/gnome/shell".favorite-apps = [ "firefox.desktop" "foot.desktop" ];
       "org/gnome/desktop/wm/keybindings" = {
         activate-window-menu = "disabled";

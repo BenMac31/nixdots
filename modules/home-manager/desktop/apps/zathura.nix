@@ -1,4 +1,7 @@
-{ pkgs, lib, config, ... }:
+{ lib, config, ... }:
+let
+  t = config.lib.graphideTheme;
+in
 {
   xdg.mimeApps.defaultApplications = lib.mkIf config.programs.zathura.enable {
     "application/pdf" = "org.pwmt.zathura.desktop";
@@ -7,39 +10,43 @@
     mappings = {
       "=" = "zoom in";
     };
-    options = with config.colorScheme.palette; {
-      default-bg = "#${base00}";
-      default-fg = "#${base0A}";
+    options = with t.c; {
       adjust-open = "best fit";
-      font = "FiraCodeNerdFont-Regular 10";
-      notification-error-bg = "#${base0A}";
-      notification-error-fg = "#${base08}";
-      notification-warning-bg = "#${base0A}";
-      notification-warning-fg = "#${base08}";
-      notification-bg = "#${base0A}";
-      notification-fg = "#${base09}";
-      completion-group-bg = "#${base03}";
-      completion-group-fg = "#${base00}";
-      completion-bg = "#${base02}";
-      completion-fg = "#${base0F}";
-      completion-highlight-bg = "#${base0A}";
-      completion-highlight-fg = "#${base02}";
-      index-bg = "#${base02}";
-      index-fg = "#${base0F}";
-      index-active-bg = "#${base0A}";
-      index-active-fg = "#${base02}";
-      inputbar-bg = "#${base0A}";
-      inputbar-fg = "#${base02}";
-      statusbar-bg = "#${base02}";
-      statusbar-fg = "#${base0F}";
-      highlight-color = "#${base02}7F";
-      highlight-active-color = "#${base0D}7F";
+      font = "${t.fonts.ui.family} ${t.fonts.ui.style} ${toString t.fonts.ui.size}";
+      default-bg = page;
+      default-fg = text;
+      notification-bg = raised;
+      notification-fg = text;
+      notification-error-bg = raised;
+      notification-error-fg = error;
+      notification-warning-bg = raised;
+      notification-warning-fg = warning;
+      completion-group-bg = page;
+      completion-group-fg = muted;
+      completion-bg = raised;
+      completion-fg = text;
+      completion-highlight-bg = secondary;
+      completion-highlight-fg = text;
+      index-bg = page;
+      index-fg = text;
+      index-active-bg = secondary;
+      index-active-fg = text;
+      inputbar-bg = raised;
+      inputbar-fg = text;
+      statusbar-bg = raised;
+      statusbar-fg = muted;
+      # A match is the live thing on the page; the others are only found.
+      highlight-color = "${secondary}99";
+      highlight-active-color = "${accent}73";
+      highlight-fg = text;
       render-loading = "true";
-      render-loading-fg = "#${base02}";
-      render-loading-bg = "#${base02}";
+      render-loading-fg = muted;
+      render-loading-bg = page;
+      # The document is printed on the ground: its white becomes page, its
+      # black the ground's ink.
       recolor = "true";
-      recolor-lightcolor = "#${base00}";
-      recolor-darkcolor = "#${base05}";
+      recolor-lightcolor = page;
+      recolor-darkcolor = text;
       recolor-keephue = "true";
       selection-clipboard = "clipboard";
     };

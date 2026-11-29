@@ -9,7 +9,7 @@ let
   '';
 in {
   programs.fastfetch = lib.mkIf config.programs.fastfetch.enable {
-    settings = lib.mkIf config.desktop.verdigris.enable {
+    settings = lib.mkIf config.desktop.graphideTheme.enable {
       logo = {
         type = "kitty";
         source = "${flatLogo}";
@@ -19,7 +19,7 @@ in {
       };
       display = {
         separator = "  ·  ";
-        color = { keys = "#4fa396"; title = "#6dbcb0"; output = "#bcc6cd"; };
+        color = with config.lib.graphideTheme.c; { keys = muted; title = text; output = text; };
       };
       # No usernames, network addresses, account data, or company metrics.
       modules = [

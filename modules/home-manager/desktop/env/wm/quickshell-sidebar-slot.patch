@@ -1,0 +1,59 @@
+--- a/shell.qml
++++ b/shell.qml
+@@ -39,7 +39,7 @@
+                 }
+                 CompanyPanel {
+                     screen: modelData
+-                    visible: monitor.showCompany
++                    visible: monitor.showCompany && !SidebarState.enabled
+                 }
+                 // The customer board stands on the widget screen and goes with the widgets.
+                 // With the sidebar on, it and the reminders are tabs in the sidebar instead.
+--- a/Sidebar.qml
++++ b/Sidebar.qml
+@@ -21,13 +21,19 @@
+     readonly property var style: SidebarState.style
+     readonly property var page: SidebarState.tabStyle
+     readonly property var tab: SidebarState.current
+-    readonly property bool left: style["side"] === "left"
++    readonly property bool left: PlateState.layout.todo.edge === "left"
+     readonly property int screenWidth: screen ? screen.width : 0
+     function widthOf(knob, share) {
+         const w = Number(knob) || 0;
+         return Math.round(w > 1 ? w : screenWidth * (w > 0 ? w : share));
+     }
+-    readonly property int baseWidth: widthOf(style["width"], CustomerState.share)
++    readonly property int baseWidth: PlateState.layout.todo.inset.w
++    margins {
++        top: PlateState.layout.gutter
++        bottom: PlateState.layout.gutter
++        left: panel.left ? PlateState.layout.todo.margin + PlateState.layout.gutter : 0
++        right: panel.left ? 0 : PlateState.layout.todo.margin + PlateState.layout.gutter
++    }
+     // While a reminder stays owed it widens in jumps toward
+     // `remindersColumn.grow.widest` of the screen, as the column did.
+     readonly property int widest: Math.max(baseWidth, Math.round(screenWidth * ReminderState.widest))
+@@ -36,19 +42,15 @@
+     visible: SidebarState.styleReady
+     anchors { top: true; bottom: true; right: !panel.left; left: panel.left }
+     implicitWidth: SidebarState.wide ? wideWidth : narrowWidth
+-    exclusiveZone: narrowWidth
+-    WlrLayershell.layer: WlrLayer.Top
++    exclusiveZone: 0
++    WlrLayershell.layer: WlrLayer.Bottom
+     WlrLayershell.namespace: "graphide-sidebar"
+     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+     color: Qt.alpha(style["color.background"] || Theme.raised, style["background.opacity"] === undefined ? 1 : style["background.opacity"])
+     readonly property int side: style["padding.side"]
+ 
+-    Rule {
+-        visible: panel.style["edge"] === "line"
+-        vertical: true
+-        anchors { top: parent.top; bottom: parent.bottom }
+-        x: panel.left ? parent.width - width : 0
+-        color: panel.style["color.edge"]
++    NeatLine {
++        anchors.fill: parent
+     }
+ 
+     ColumnLayout {
