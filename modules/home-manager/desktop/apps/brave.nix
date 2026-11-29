@@ -2,14 +2,9 @@
 
 let
   cfg = config.browser;
-  p = config.colorScheme.palette;
   colours = (if config.programs.graphide-browser.enable or false then
     config.programs.graphide-browser.colours
-  else {
-    page = "#${p.base00}"; chrome = "#${p.base00}"; field = "#${p.base00}";
-    raised = "#${p.base01}"; text = "#${p.base05}"; muted = "#${p.base04}";
-    accent = "#${p.base0C}"; selection = "#${p.base02}";
-  }) // cfg.colours;
+  else { }) // cfg.colours;
   profileRoot = "${config.home.homeDirectory}/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser";
   search = cfg.search.engines.${cfg.search.default};
   chromiumExtensions = lib.filterAttrs (_: extension: extension.chromium != null) cfg.extensions;
@@ -56,7 +51,8 @@ let
   }));
   settings = pkgs.writeText "brave-settings.json" (builtins.toJSON {
     preferences = {
-      browser.theme.color_scheme2 = 2;
+      # 1 is light, 2 dark.
+      browser.theme.color_scheme2 = if config.lib.graphideTheme.dark then 2 else 1;
       webkit.webprefs.fonts = {
         sansserif.Zyyy = cfg.fonts.sans;
         fixed.Zyyy = cfg.fonts.monospace;
@@ -109,8 +105,8 @@ let
     <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
     <fontconfig>
       <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
-      <dir>${pkgs.inter}/share/fonts</dir>
-      <dir>${pkgs.jetbrains-mono}/share/fonts</dir>
+      ${lib.concatMapStrings (f: "<dir>${f.package}/share/fonts</dir>\n")
+        (with config.lib.graphideTheme.fonts; [ ui mono sans ])}
     </fontconfig>
   '';
   # Flatpak's /etc is private to this launch; no host policy files need root.
