@@ -16,7 +16,8 @@ let
   # yellow and cyan take the hues of error, warning and accent, green 135,
   # blue 250, magenta 330. Each is 4.9:1 or more against page. The diff
   # grounds are a hue mixed 12 to 24% into page, in OKLab.
-  derived = {
+  allPalettes = import "${inputs.graphide-tools}/nix/home-manager/quickshell/palettes.nix";
+  derivedByScheme = {
     basalt = {
       red = "#cf9389"; brightRed = "#e5afa5"; yellow = "#bf9f6f"; brightYellow = "#d6b98f";
       green = "#90b080"; brightGreen = "#acc89e"; cyan = "#6cb4a8"; brightCyan = "#8eccc1";
@@ -29,12 +30,21 @@ let
       blue = "#375f88"; brightBlue = "#254769"; magenta = "#764b72"; brightMagenta = "#5a3757";
       addBg = "#cccdbd"; deleteBg = "#d8c8be"; changeBg = "#d1d2cf"; textBg = "#bbc2c5";
     };
-  }.${scheme};
-
-  c = palette // derived // {
-    # Teal as type: the accent itself is under 4.5:1 on sandstone.
-    link = if dark then palette.accent else palette.accentSoft;
   };
+
+  paletteFor = s:
+    let p = if s == scheme then palette else allPalettes.${s};
+    in p // derivedByScheme.${s} // {
+      # Teal as type: the accent itself is under 4.5:1 on sandstone.
+      link = if s == "basalt" then p.accent else p.accentSoft;
+    };
+
+  schemes = {
+    basalt = paletteFor "basalt";
+    sandstone = paletteFor "sandstone";
+  };
+
+  c = schemes.${scheme};
 
   # The sixteen terminal colours. Black and white are the ground's own inks;
   # on sandstone "white" stays legible ink rather than vanishing into the page.
@@ -144,8 +154,8 @@ in {
     { desktop.graphideTheme.enable = lib.mkDefault config.desktop.enable; }
     (lib.mkIf cfg.enable {
       # For modules that need more than base16 says: the derived hues, the
-      # terminal's sixteen and the two faces.
-      lib.graphideTheme = { inherit c ansi fonts dark scheme; };
+      # terminal's sixteen, both grounds, and the two faces.
+      lib.graphideTheme = { inherit c ansi fonts dark scheme schemes; };
 
       # base00 page, 01 raised, 02 secondary, 03 grey, 04 muted, 05 text,
       # 08 error, 0A warning, 0C accent and 0F accentSoft are what other

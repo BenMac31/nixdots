@@ -58,8 +58,19 @@ let
         };
       };
     };
+  useTheme = cfg.theme && config.desktop.graphideTheme.enable;
+  themeFile = pkgs.writeText "t3code-theme-graphide.json"
+    (builtins.toJSON (import ./t3code-theme.nix {
+      graphideTheme = config.lib.graphideTheme;
+    }));
+  settingsPatchData =
+    lib.optionalAttrs (providerInstances != { }) { inherit providerInstances; }
+    // lib.optionalAttrs useTheme {
+      defaultTheme = "graphide";
+      defaultAppearance = if config.lib.graphideTheme.dark then "dark" else "light";
+    };
   settingsPatch = pkgs.writeText "t3code-settings-patch.json"
-    (builtins.toJSON { inherit providerInstances; });
+    (builtins.toJSON settingsPatchData);
 in
 {
   options = {
@@ -140,6 +151,18 @@ in
           keybindings.json.before-nix.
         '';
       };
+      theme = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Generate T3 Code's Graphide theme from desktop.graphideTheme
+          (following programs.graphide-shell.palette and .scheme: basalt dark
+          and sandstone light), install it as a regular file in
+          ~/.t3/userdata/themes/graphide.json (T3 rejects symlinks with
+          O_NOFOLLOW), and point settings.json's defaultTheme and
+          defaultAppearance at it on activation.
+        '';
+      };
     };
   };
   config = lib.mkIf cfg.enable (lib.mkMerge [
@@ -156,8 +179,15 @@ in
       # in to a Google account; `t3code-agy` beside it is the pool's route.
       home.packages = [ antigravity ] ++ lib.optional pool.enable agy;
     })
-    (lib.mkIf (providerInstances != { }) {
-      home.activation.t3codeProviders = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    (lib.mkIf useTheme {
+      home.activation.t3codeTheme = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+        run ${lib.getExe pkgs.python3} ${./t3code-theme.py} \
+          "$HOME/.t3/userdata/themes/graphide.json" ${themeFile}
+      '';
+    })
+    (lib.mkIf (settingsPatchData != { }) {
+      home.activation.t3codeProviders = lib.hm.dag.entryAfter
+        ([ "writeBoundary" ] ++ lib.optional useTheme "t3codeTheme") ''
         ${lib.optionalString (cfg.antigravity && pool.enable) ''
           run mkdir -p "$(dirname "${agyProviderPath}")"
           run ln -sfn "${lib.getExe agy}" "${agyProviderPath}"

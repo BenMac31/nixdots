@@ -1,11 +1,12 @@
-"""Merge a provider-instance patch into T3 Code's settings.json.
+"""Merge Nix-declared settings into T3 Code's settings.json.
 
-T3 owns that file at runtime, so this reads it, folds in the instances Nix
-declares (driver plus the config keys we set, leaving every other key alone)
-and writes it back only when something actually changed.
+T3 owns that file at runtime, so this reads it, folds in the provider instances
+and theme defaults Nix declares (leaving every other key alone) and writes it
+back only when something actually changed.
 """
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 import tempfile
@@ -28,23 +29,36 @@ except FileNotFoundError:
     settings = {}
 
 changed = False
-instances = settings.setdefault("providerInstances", {})
-for instance_id, wanted in patch.get("providerInstances", {}).items():
-    instance = instances.setdefault(instance_id, {})
-    config = instance.setdefault("config", {})
-    for key in ("driver", "enabled"):
-        if key not in wanted:
-            continue
-        value = wanted[key]
-        if instance.get(key) != value:
-            instance[key] = value
-            changed = True
-    for key, value in wanted.get("config", {}).items():
-        if config.get(key) != value:
-            config[key] = value
-            changed = True
+now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+if "providerInstances" in patch:
+    instances = settings.setdefault("providerInstances", {})
+    for instance_id, wanted in patch["providerInstances"].items():
+        instance = instances.setdefault(instance_id, {})
+        config = instance.setdefault("config", {})
+        for key in ("driver", "enabled"):
+            if key not in wanted:
+                continue
+            value = wanted[key]
+            if instance.get(key) != value:
+                instance[key] = value
+                changed = True
+        for key, value in wanted.get("config", {}).items():
+            if config.get(key) != value:
+                config[key] = value
+                changed = True
+
+for key, set_at_key in (
+    ("defaultTheme", "defaultThemeSetAt"),
+    ("defaultAppearance", "defaultAppearanceSetAt"),
+):
+    if key in patch and settings.get(key) != patch[key]:
+        settings[key] = patch[key]
+        settings[set_at_key] = now_iso
+        changed = True
 
 if args.pool_antigravity:
+    instances = settings.setdefault("providerInstances", {})
     config = instances["antigravity"]["config"]
     if not config.get("apiKey"):
         # T3 imports an inline value from its mode-0600 settings file into its
