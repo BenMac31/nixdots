@@ -1005,6 +1005,162 @@
       return bar && bar.classList.contains("on") ? "the bar is up for a finished sequence" : "";
     });
 
+    /* Composer auto-scroll: programmatic Selection.setBaseAndExtent does not
+       scroll an overflowing .composer-tiptap, so vim motions must keep the
+       caret (and the normal-mode block cursor) in view. */
+    function withScrollableComposer(fn) {
+      el.style.maxHeight = "80px";
+      el.style.overflowY = "auto";
+      el.style.lineHeight = "20px";
+      el.style.padding = "4px";
+      try { return fn(); } finally {
+        el.style.removeProperty("max-height");
+        el.style.removeProperty("overflow-y");
+        el.style.removeProperty("line-height");
+        el.style.removeProperty("padding");
+        el.scrollTop = 0;
+      }
+    }
+    const blockVisible = () => {
+      V.paintNow();
+      const blk = document.querySelector(".t3vim-block");
+      if (!blk || getComputedStyle(blk).display === "none") return "block caret hidden";
+      const br = blk.getBoundingClientRect();
+      const er = el.getBoundingClientRect();
+      if (br.top < er.top - 2 || br.bottom > er.bottom + 2) {
+        return "block caret outside composer (" + Math.round(br.top) + ".." + Math.round(br.bottom)
+          + " vs " + Math.round(er.top) + ".." + Math.round(er.bottom) + ")";
+      }
+      return "";
+    };
+    const manyLines = Array.from({ length: 24 }, (_, i) => "line " + (i + 1)).join("\n");
+
+    await ta("composer scroll: G and gg keep the caret in view", async () => withScrollableComposer(() => {
+      setup(manyLines, 0);
+      el.scrollTop = 0;
+      if (el.scrollHeight <= el.clientHeight + 20) return "fixture did not overflow";
+      V.feed("G");
+      const maxTop = el.scrollHeight - el.clientHeight;
+      if (el.scrollTop < maxTop - 2) return "G left scrollTop at " + el.scrollTop + " (max " + maxTop + ")";
+      const p1 = blockVisible();
+      if (p1) return "after G: " + p1;
+      V.feedSeq("gg");
+      if (el.scrollTop !== 0) return "gg left scrollTop at " + el.scrollTop;
+      const p2 = blockVisible();
+      return p2 ? "after gg: " + p2 : "";
+    }));
+
+    await ta("composer scroll: j and k pan along as the cursor crosses the edge", async () => withScrollableComposer(() => {
+      setup(manyLines, 0);
+      el.scrollTop = 0;
+      V.feedKeys("10j");
+      if (el.scrollTop <= 0) return "10j did not scroll down";
+      const p1 = blockVisible();
+      if (p1) return "after 10j: " + p1;
+      const midTop = el.scrollTop;
+      V.feedKeys("9k");
+      if (el.scrollTop >= midTop) return "9k did not scroll back up (" + el.scrollTop + " vs " + midTop + ")";
+      const p2 = blockVisible();
+      return p2 ? "after 9k: " + p2 : "";
+    }));
+
+    await ta("composer scroll: paragraph jump onto an empty line scrolls into view", async () => withScrollableComposer(() => {
+      const paras = Array.from({ length: 12 }, (_, i) => "para " + (i + 1)).join("\n") + "\n\nafter blank";
+      setup(paras, 0);
+      el.scrollTop = 0;
+      V.feed("}");
+      if (el.scrollTop <= 0) return "} onto empty line did not scroll";
+      const p1 = blockVisible();
+      return p1 ? "after }: " + p1 : "";
+    }));
+
+    await ta("composer scroll: visual Vgg and visual o follow the active cursor", async () => withScrollableComposer(() => {
+      setup(manyLines, 0);
+      V.feed("G");
+      V.feed("V");
+      V.feedSeq("gg");
+      if (el.scrollTop !== 0) return "Vgg left scrollTop at " + el.scrollTop;
+      const p1 = blockVisible();
+      if (p1) return "after Vgg: " + p1;
+      V.feed("o");
+      const maxTop = el.scrollHeight - el.clientHeight;
+      if (el.scrollTop < maxTop - 2) return "visual o back to bottom left scrollTop at " + el.scrollTop;
+      const p2 = blockVisible();
+      return p2 ? "after o: " + p2 : "";
+    }));
+
+    await ta("composer scroll: bullet lists (<li><p>) scroll cleanly with gg and G", async () => withScrollableComposer(() => {
+      el.innerHTML = "<ul>" + Array.from({ length: 18 }, (_, i) =>
+        "<li><p>item " + (i + 1) + "</p></li>").join("") + "</ul>";
+      el.focus();
+      V.attach(el);
+      V.setCaret(0);
+      el.scrollTop = el.scrollHeight;
+      V.feedSeq("gg");
+      if (V.debug().pos !== 0) return "gg pos " + V.debug().pos + " want 0";
+      if (el.scrollTop !== 0) return "gg left scrollTop at " + el.scrollTop;
+      const p1 = blockVisible();
+      if (p1) return "after gg in list: " + p1;
+      V.feed("j");
+      if (!V.debug().text.startsWith("item 1\nitem 2")) return "unexpected list scan: " + JSON.stringify(V.debug().text.slice(0, 20));
+      if (V.debug().pos !== 7) return "j in list pos " + V.debug().pos + " want 7";
+      V.feed("G");
+      const maxTop = el.scrollHeight - el.clientHeight;
+      if (el.scrollTop < maxTop - 2) return "G in list left scrollTop at " + el.scrollTop + " (max " + maxTop + ")";
+      const p2 = blockVisible();
+      return p2 ? "after G in list: " + p2 : "";
+    }));
+
+    await ta("composer scroll: manual scroll is not undone by paint or unbound keys", async () => withScrollableComposer(() => {
+      setup(manyLines, 0);
+      el.scrollTop = el.scrollHeight;
+      const manual = el.scrollTop;
+      V.paintNow();
+      if (el.scrollTop !== manual) return "paintNow snapped scroll back";
+      V.feed("Q");
+      if (el.scrollTop !== manual) return "unbound Q snapped scroll back";
+      V.feed("l");
+      return el.scrollTop === 0 ? "" : "motion l did not scroll caret back into view (" + el.scrollTop + ")";
+    }));
+
+    await ta("composer scroll: o at the bottom scrolls the new line into view", async () => withScrollableComposer(() => {
+      setup(manyLines, 0);
+      V.feed("G");
+      V.feed("o");
+      const maxTop = el.scrollHeight - el.clientHeight;
+      return el.scrollTop >= maxTop - 2 ? "" : "o at bottom left scrollTop at " + el.scrollTop + " (max " + maxTop + ")";
+    }));
+
+    await ta("composer scroll: I from conversation scrolls composer to top", async () => withScrollableComposer(() => {
+      setup(manyLines, 0);
+      V.feed("G");
+      V.feed("Escape");
+      V.feed("I");
+      return el.scrollTop === 0 ? "" : "I into scrolled composer left scrollTop at " + el.scrollTop;
+    }));
+
+    await ta("page scroll: focused scrollable pane scrolls on G and gg", async () => {
+      const details = document.querySelector('[data-workspace-area="details"]');
+      const pane = document.createElement("div");
+      pane.style.cssText = "height:100px;overflow-y:auto";
+      pane.innerHTML = '<div style="height:600px">details body</div>';
+      details.appendChild(pane);
+      try {
+        setup("abc", 0);
+        el.blur();
+        details.focus();
+        V.feed("G");
+        const atBottom = V.scrollNow();
+        if (atBottom < pane.scrollHeight - pane.clientHeight - 2) return "G in details stopped at " + atBottom;
+        V.feedSeq("gg");
+        const atTop = V.scrollNow();
+        return atTop === 0 ? "" : "gg in details stopped at " + atTop;
+      } finally {
+        pane.remove();
+        el.focus();
+      }
+    });
+
     out.textContent = lines.join("\n") + "\n\nPASS " + pass + "  FAIL " + fail + "\n";
     document.title = fail === 0 ? "ALLPASS" : "FAILURES:" + fail;
   })();

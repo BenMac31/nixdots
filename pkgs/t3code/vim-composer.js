@@ -79,6 +79,13 @@
     let text = "";
     /* UL/OL/TABLE are containers, not lines; their LI/TD children are. */
     const BLOCK = /^(P|DIV|LI|BLOCKQUOTE|PRE|H[1-6]|TD)$/;
+    const hasBlockChild = (el) => {
+      for (let k = el.firstChild; k; k = k.nextSibling) {
+        if (k.nodeType === 3 && (k.nodeValue || "").trim() !== "") return false;
+        if (k.nodeType === 1) return BLOCK.test(k.tagName) || /^(UL|OL|TABLE)$/.test(k.tagName);
+      }
+      return false;
+    };
     let started = false;
     const filler = (el) => {
       if (el.classList &&
@@ -113,10 +120,16 @@
             text += "\n";
             started = true;
           } else if (BLOCK.test(c.tagName)) {
-            if (started) text += "\n";
-            started = true;
-            segs.push({ node: c, start: text.length, len: 0, sep: true });
-            walk(c);
+            /* ProseMirror wraps list items and blockquotes around <p> children:
+               <li><p>item</p></li> is one line, not a blank line before it. */
+            if (hasBlockChild(c)) {
+              walk(c);
+            } else {
+              if (started) text += "\n";
+              started = true;
+              segs.push({ node: c, start: text.length, len: 0, sep: true });
+              walk(c);
+            }
           } else {
             walk(c);
           }
@@ -191,6 +204,137 @@
     catch { return false; }
   }
   const caretTo = (map, p) => select(map, p, p);
+
+  /* Viewport rect of the character (or collapsed caret) at offset `p` in `map`.
+     Used both to keep the caret scrolled into view and to place the normal-mode
+     block cursor. Chromium returns an all-zero rect for a collapsed range on an
+     empty block (<p><br></p>) or directly after a <br>, so fall back to the
+     child or block geometry there. */
+  function caretRect(map, p) {
+    const t = map.text;
+    const pos = clamp(p, 0, t.length);
+    try {
+      const r = document.createRange();
+      if (t[pos] !== undefined && t[pos] !== "\n") {
+        const A = posToDom(map, pos), B = posToDom(map, pos + 1);
+        r.setStart(A.node, A.offset); r.setEnd(B.node, B.offset);
+        const rr = r.getBoundingClientRect();
+        if (rr.width > 0 && rr.height > 0) return rr;
+      }
+      const A = posToDom(map, pos);
+      r.setStart(A.node, A.offset); r.setEnd(A.node, A.offset);
+      const rects = r.getClientRects();
+      if (rects.length) {
+        const rr = rects[0];
+        if (rr.height > 0) {
+          return { left: rr.left, top: rr.top, right: rr.left + 7.5, bottom: rr.bottom, width: 7.5, height: rr.height };
+        }
+      }
+      if (A.node.nodeType === 1) {
+        const child = A.node.childNodes[A.offset];
+        if (child && child.nodeType === 1) {
+          const cr = child.getBoundingClientRect();
+          if (cr.height > 0) {
+            return { left: cr.left, top: cr.top, right: cr.left + 7.5, bottom: cr.bottom, width: 7.5, height: cr.height };
+          }
+        }
+        const prev = A.offset > 0 ? A.node.childNodes[A.offset - 1] : null;
+        if (prev && prev.tagName === "BR") {
+          const pr = prev.getBoundingClientRect();
+          const nr = A.node.getBoundingClientRect();
+          if (pr.height > 0) {
+            return {
+              left: nr.left, top: pr.bottom,
+              right: nr.left + 7.5, bottom: pr.bottom + pr.height,
+              width: 7.5, height: pr.height,
+            };
+          }
+        }
+        const nr = A.node.getBoundingClientRect();
+        if (nr.height > 0) {
+          const cs = getComputedStyle(A.node);
+          const lh = parseFloat(cs.lineHeight) || (parseFloat(cs.fontSize) * 1.4) || 16;
+          const h = Math.min(nr.height, lh);
+          const atEnd = A.offset > 0 && A.offset >= A.node.childNodes.length;
+          const top = atEnd ? nr.bottom - h : nr.top;
+          return { left: nr.left, top, right: nr.left + 7.5, bottom: top + h, width: 7.5, height: h };
+        }
+      } else if (A.node.nodeType === 3 && A.node.parentElement) {
+        const pr = A.node.parentElement.getBoundingClientRect();
+        if (pr.height > 0) {
+          const cs = getComputedStyle(A.node.parentElement);
+          const lh = parseFloat(cs.lineHeight) || (parseFloat(cs.fontSize) * 1.4) || 16;
+          const h = Math.min(pr.height, lh);
+          return { left: pr.left, top: pr.top, right: pr.left + 7.5, bottom: pr.top + h, width: 7.5, height: h };
+        }
+      }
+    } catch { /* fall through */ }
+    return null;
+  }
+
+  /* Programmatic Selection.setBaseAndExtent does not scroll an overflowing
+     contenteditable, so vim motions (gg, G, j, k, visual selection, o/O, etc.)
+     can leave the caret off-screen. Scroll the composer and any overflowing
+     ancestor just enough to keep the caret in view. */
+  function scrollCaretIntoView(map, pos) {
+    if (!S.el || !S.el.isConnected) return;
+    const m = map || scan(S.el);
+    let p = pos;
+    if (p == null) {
+      const c = here();
+      if (!c) return;
+      p = (S.mode === VISUAL || S.mode === VLINE) ? S.vpos
+        : S.mode === NORMAL ? clampNormal(m, c.pos) : c.pos;
+    }
+    for (let sc = S.el; sc && sc !== document.body && sc !== document.documentElement; sc = sc.parentElement) {
+      const cs = getComputedStyle(sc);
+      const scrollY = sc.scrollHeight > sc.clientHeight + 1 && /auto|scroll/.test(cs.overflowY);
+      const scrollX = sc.scrollWidth > sc.clientWidth + 1 && /auto|scroll/.test(cs.overflowX);
+      if (!scrollY && !scrollX) continue;
+      const rect = caretRect(m, p);
+      if (!rect) return;
+      const box = sc.getBoundingClientRect();
+      let nextTop = sc.scrollTop;
+      let nextLeft = sc.scrollLeft;
+
+      if (scrollY) {
+        const viewTop = box.top + sc.clientTop;
+        const viewBottom = viewTop + sc.clientHeight;
+        const pad = Math.min(8, Math.floor(sc.clientHeight / 4));
+        const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
+        if (rect.top < viewTop + pad) {
+          const contentTop = sc.scrollTop + rect.top - viewTop;
+          nextTop = contentTop < rect.height * 1.5 ? 0 : clamp(contentTop - pad, 0, maxTop);
+        } else if (rect.bottom > viewBottom - pad) {
+          const contentBottom = sc.scrollTop + rect.bottom - viewTop;
+          nextTop = sc.scrollHeight - contentBottom < rect.height * 1.5
+            ? maxTop
+            : clamp(contentBottom - sc.clientHeight + pad, 0, maxTop);
+        }
+      }
+
+      if (scrollX) {
+        const viewLeft = box.left + sc.clientLeft;
+        const viewRight = viewLeft + sc.clientWidth;
+        const pad = Math.min(8, Math.floor(sc.clientWidth / 4));
+        const maxLeft = Math.max(0, sc.scrollWidth - sc.clientWidth);
+        if (rect.left < viewLeft + pad) {
+          nextLeft = clamp(sc.scrollLeft - (viewLeft + pad - rect.left), 0, maxLeft);
+        } else if (rect.right > viewRight - pad) {
+          nextLeft = clamp(sc.scrollLeft + (rect.right - (viewRight - pad)), 0, maxLeft);
+        }
+      }
+
+      if (nextTop !== sc.scrollTop || nextLeft !== sc.scrollLeft) {
+        const smooth = cs.scrollBehavior === "smooth";
+        const was = smooth ? sc.style.scrollBehavior : "";
+        if (smooth) sc.style.scrollBehavior = "auto";
+        sc.scrollTop = nextTop;
+        sc.scrollLeft = nextLeft;
+        if (smooth) sc.style.scrollBehavior = was;
+      }
+    }
+  }
 
   /* ------------------------------------------------------------ primitives - */
 
@@ -300,7 +444,9 @@
     if (to >= p) { if (what === "line") return true; to = p - 1; }
     cut(m, to, p);
     const n = scan(S.el);
-    caretTo(n, clamp(to, 0, n.text.length));
+    const at = clamp(to, 0, n.text.length);
+    caretTo(n, at);
+    scrollCaretIntoView(n, at);
     return true;
   }
 
@@ -658,7 +804,9 @@
       S.vpos = clamp(m.to, 0, map.text.length);
       paintVisual();
     } else {
-      caretTo(map, clampNormal(map, m.to));
+      const to = clampNormal(map, m.to);
+      caretTo(map, to);
+      scrollCaretIntoView(map, to);
     }
     S.count = ""; S.opCount = "";
     refresh();
@@ -674,9 +822,17 @@
     S.mode = m;
     if (m !== INSERT) S.rec = null;
     else if (startRecording) S.rec = [];
-    if (m === NORMAL && S.el) {
-      const map = scan(S.el), ctx = here();
-      if (ctx) caretTo(map, clampNormal(map, ctx.pos));
+    if (S.el) {
+      if (m === NORMAL) {
+        const map = scan(S.el), ctx = here();
+        if (ctx) {
+          const to = clampNormal(map, ctx.pos);
+          caretTo(map, to);
+          scrollCaretIntoView(map, to);
+        }
+      } else if (m === INSERT) {
+        scrollCaretIntoView();
+      }
     }
     refresh();
   }
@@ -706,6 +862,7 @@
       if (b >= a) select(m, a, Math.min(t.length, b + 1));
       else select(m, Math.min(t.length, a + 1), b);
     }
+    scrollCaretIntoView(m, S.vpos);
   }
 
   function visualRange() {
@@ -972,9 +1129,13 @@
           m = motionFor(k, t, pos, n);
         }
         if (m) { applyMotion(m, pos); return; }
+        S.count = "";
+        refresh();
+        return;
       }
     }
     S.count = "";
+    scrollCaretIntoView();
     refresh();
   }
 
@@ -1874,8 +2035,25 @@
 
   const scrolls = (n) => !!n && n.scrollHeight > n.clientHeight + 4;
 
+  function findScroller(root) {
+    if (!root) return null;
+    if (scrolls(root) && /auto|scroll/.test(getComputedStyle(root).overflowY)) return root;
+    for (const n of root.querySelectorAll("div, main, section")) {
+      if (scrolls(n) && /auto|scroll/.test(getComputedStyle(n).overflowY)) return n;
+    }
+    return null;
+  }
+
   let scrollCache = null;
   function scroller() {
+    /* When focus sits in another scrollable pane (details, right panel,
+       settings, pull requests), scroll that pane rather than the timeline. */
+    const focusedArea = paneOf(document.activeElement);
+    if (focusedArea && focusedArea.dataset.workspaceArea !== "conversation" &&
+        focusedArea.dataset.workspaceArea !== "composer") {
+      const local = findScroller(focusedArea);
+      if (local) return local;
+    }
     if (scrolls(scrollCache) && scrollCache.isConnected) return scrollCache;
     scrollCache = null;
     const start = document.querySelector(SCROLL_SEL);
@@ -1887,11 +2065,9 @@
     for (let n = start && start.parentElement; n && n !== document.body; n = n.parentElement) {
       if (scrolls(n) && /auto|scroll/.test(getComputedStyle(n).overflowY)) { scrollCache = n; return n; }
     }
-    const area = document.querySelector(CONVERSATION_SEL);
-    if (!area) return null;
-    for (const n of area.querySelectorAll("div")) {
-      if (scrolls(n) && /auto|scroll/.test(getComputedStyle(n).overflowY)) { scrollCache = n; return n; }
-    }
+    const found = findScroller(document.querySelector(CONVERSATION_SEL))
+      || findScroller(document.querySelector("[data-settings-page-scroll]"));
+    if (found) { scrollCache = found; return found; }
     return null;
   }
 
@@ -1996,6 +2172,7 @@
     else if (where !== "") caretTo(m, m.text.length);
     if (where === "line") { handleKey("o"); return true; }   /* o opens a line and writes */
     S.mode = INSERT;
+    scrollCaretIntoView(m);
     refresh();
     return true;
   }
@@ -2346,22 +2523,8 @@
     if (!ctx) { blockEl.style.display = "none"; return; }
     const p = S.mode === NORMAL ? clampNormal(ctx.map, ctx.pos) : S.vpos;
     const t = ctx.map.text;
-    let rect = null;
-    try {
-      const r = document.createRange();
-      if (t[p] !== undefined && t[p] !== "\n") {
-        const A = posToDom(ctx.map, p), B = posToDom(ctx.map, p + 1);
-        r.setStart(A.node, A.offset); r.setEnd(B.node, B.offset);
-        const rr = r.getBoundingClientRect();
-        if (rr.width > 0 && rr.height > 0) rect = rr;
-      }
-      if (!rect) {
-        const A = posToDom(ctx.map, p);
-        r.setStart(A.node, A.offset); r.setEnd(A.node, A.offset);
-        const rr = r.getBoundingClientRect();
-        rect = { left: rr.left, top: rr.top, width: 7.5, height: rr.height || 16 };
-      }
-    } catch { blockEl.style.display = "none"; return; }
+    const rect = caretRect(ctx.map, p);
+    if (!rect) { blockEl.style.display = "none"; return; }
 
     const er = S.el.getBoundingClientRect();
     const bottom = footerEl.getBoundingClientRect().top;
@@ -2482,7 +2645,11 @@
         if (S.rec && S.dot) S.dot.insert = S.rec.join("");
         const m = scan(S.el), c = here();
         S.mode = NORMAL; S.rec = null;
-        if (c) caretTo(m, clampNormal(m, Math.max(lineStart(m.text, c.pos), c.pos - 1)));
+        if (c) {
+          const to = clampNormal(m, Math.max(lineStart(m.text, c.pos), c.pos - 1));
+          caretTo(m, to);
+          scrollCaretIntoView(m, to);
+        }
         refresh(); eat(e); return;
       }
       if (S.mode === VISUAL || S.mode === VLINE) { setMode(NORMAL); collapse(); refresh(); eat(e); return; }
