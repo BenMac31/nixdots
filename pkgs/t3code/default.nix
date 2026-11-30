@@ -21,6 +21,11 @@
 # collapsed "When clear" shelf while any other non-pinned thread is active,
 # and automatically appear in Active once everything else is working or settled.
 , idleOnlySidebar ? true
+
+# Allow local ACP provider instances to specify a custom `registryIconUrl`
+# (including inline `data:image/svg+xml` / `data:image/png` URIs) rendered in
+# full color without being restricted to the upstream registry CDN.
+, localAcpIcons ? true
 }:
 
 stdenv.mkDerivation rec {
@@ -50,7 +55,7 @@ stdenv.mkDerivation rec {
   # plugin reaches a T3 command by dispatching a private Ctrl+Alt+Shift chord
   # that the table binds. A sequence pointing at an unbound chord eats the key
   # and does nothing, and nothing else would notice.
-  doCheck = vimComposer || fifoSidebar || idleOnlySidebar;
+  doCheck = vimComposer || fifoSidebar || idleOnlySidebar || localAcpIcons;
   checkPhase = ''
     runHook preCheck
     ${lib.optionalString vimComposer ''
@@ -61,6 +66,9 @@ stdenv.mkDerivation rec {
     ''}
     ${lib.optionalString idleOnlySidebar ''
       ${python3.interpreter} ${./test-idle-only-sidebar.py} ${./patch-idle-only-sidebar.py}
+    ''}
+    ${lib.optionalString localAcpIcons ''
+      ${python3.interpreter} ${./test-local-acp-icons.py} ${./patch-local-acp-icons.py}
     ''}
     runHook postCheck
   '';
@@ -82,7 +90,7 @@ stdenv.mkDerivation rec {
   # native modules that have to stay real files. inject-vim.py,
   # patch-fifo-sidebar.py, and patch-idle-only-sidebar.py rewrite only their
   # target entries in place and leave the rest byte-identical.
-  postInstall = lib.optionalString (vimComposer || fifoSidebar || idleOnlySidebar) ''
+  postInstall = lib.optionalString (vimComposer || fifoSidebar || idleOnlySidebar || localAcpIcons) ''
     chmod u+w $out/lib/t3code/resources/app.asar
     ${lib.optionalString vimComposer ''
       ${python3.interpreter} ${./inject-vim.py} \
@@ -96,6 +104,10 @@ stdenv.mkDerivation rec {
     ''}
     ${lib.optionalString idleOnlySidebar ''
       ${python3.interpreter} ${./patch-idle-only-sidebar.py} \
+        $out/lib/t3code/resources/app.asar
+    ''}
+    ${lib.optionalString localAcpIcons ''
+      ${python3.interpreter} ${./patch-local-acp-icons.py} \
         $out/lib/t3code/resources/app.asar
     ''}
     chmod a-w $out/lib/t3code/resources/app.asar
@@ -115,7 +127,7 @@ stdenv.mkDerivation rec {
       --add-flags $out/lib/t3code/resources/app.asar/apps/server/dist/bin.mjs
   '';
 
-  passthru = { inherit vimComposer fifoSidebar idleOnlySidebar; };
+  passthru = { inherit vimComposer fifoSidebar idleOnlySidebar localAcpIcons; };
 
   meta = {
     description = "Desktop app for coding agents"

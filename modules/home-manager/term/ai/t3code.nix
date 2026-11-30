@@ -151,6 +151,15 @@ in
           without a rebuild via localStorage['t3code:sidebar-idle-only'] = 'off'.
         '';
       };
+      localAcpIcons = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Allow local ACP provider instances to supply a custom `registryIconUrl`
+          (including inline `data:image/svg+xml` or `data:image/png` URIs) rendered
+          in full color across the sidebar, model picker, and composer.
+        '';
+      };
       keybindings = lib.mkOption {
         type = lib.types.bool;
         default = true;
@@ -188,7 +197,7 @@ in
   config = lib.mkIf cfg.enable (lib.mkMerge [
     {
       home.packages = [
-        (pkgs.callPackage ../../../../pkgs/t3code { inherit (cfg) vimComposer fifoSidebar idleOnlySidebar; })
+        (pkgs.callPackage ../../../../pkgs/t3code { inherit (cfg) vimComposer fifoSidebar idleOnlySidebar localAcpIcons; })
       ];
       xdg.mimeApps.defaultApplications = {
         "x-scheme-handler/t3code" = "t3code.desktop";
