@@ -103,6 +103,11 @@
       ? Math.max(0, el.scrollWidth - el.clientWidth)
       : Math.max(0, el.scrollHeight - el.clientHeight);
     const going = GLIDE.raf && GLIDE.el === el && GLIDE.side === side;
+    if (GLIDE.raf && !going) {
+      cancelAnimationFrame(GLIDE.raf);
+      GLIDE.raf = 0;
+      if (GLIDE.el) GLIDE.el.style.scrollBehavior = GLIDE.was || "";
+    }
     GLIDE.el = el;
     GLIDE.side = side;
     GLIDE.to = clamp(to, 0, most);
@@ -377,6 +382,12 @@
     box.remove();
   }
 
+  function deepActive() {
+    let n = document.activeElement;
+    while (n && n.shadowRoot && n.shadowRoot.activeElement) n = n.shadowRoot.activeElement;
+    return n;
+  }
+
   const editable = (n) =>
     !!n && (/^(INPUT|TEXTAREA|SELECT)$/.test(n.tagName) || n.isContentEditable === true);
 
@@ -439,10 +450,11 @@
     if (S.passOne) { S.passOne = false; return; }      /* <C-v>: the next key is the page's */
 
     /* A field has the keys, as gred's insert mode does; Escape leaves it. */
-    if (editable(document.activeElement)) {
+    const active = deepActive();
+    if (editable(active)) {
       if (k === "Escape") {
         eat();
-        document.activeElement.blur();
+        active.blur();
         if (S.mode === "PAGEKEYS") flash("Page keys");
       }
       return;
@@ -458,10 +470,12 @@
        asked before the chords, since g<C-a> and g<C-x> are two of them. */
     if (S.pending) {
       if (/^(Shift|Control|Alt|Meta|AltGraph)$/.test(k)) return;
+      if (e.repeat) { eat(); return; }
       eat();
       const at = S.pending;
       S.pending = "";
       if (k !== "Escape") step(at, k, e);
+      else S.count = "";
       return;
     }
 
@@ -475,7 +489,7 @@
       if (k === "b") { eat(); by(-screenOf(el) * take(), false); return; }
       if (k === "e") { eat(); by(LINE * take(), false); return; }
       if (k === "y") { eat(); by(-LINE * take(), false); return; }
-      if (k === "v") { eat(); S.passOne = true; flash("the next key is the page's"); return; }
+      if (k === "v") { eat(); S.count = ""; S.passOne = true; flash("the next key is the page's"); return; }
       return;                                           /* every other chord is T3's */
     }
     if (e.ctrlKey || e.altKey) return;
@@ -490,29 +504,29 @@
       case "l": case "ArrowRight": eat(); by(STEP * take(), true); return;
       case "d": eat(); by(Math.round(area(true).clientHeight / 2) * take(), false); return;
       case "u": eat(); by(-Math.round(area(true).clientHeight / 2) * take(), false); return;
-      case "G": case "End": eat(); to(-1, false); return;
-      case "Home": eat(); to(0, false); return;
-      case "0": eat(); to(0, true); return;
-      case "$": eat(); to(-1, true); return;
+      case "G": case "End": eat(); S.count = ""; to(-1, false); return;
+      case "Home": eat(); S.count = ""; to(0, false); return;
+      case "0": eat(); S.count = ""; to(0, true); return;
+      case "$": eat(); S.count = ""; to(-1, true); return;
       case "%": eat(); share((S.count ? parseInt(S.count, 10) : 50) / 100); S.count = ""; return;
       case "PageDown": eat(); by(screenOf(area(true)) * take(), false); return;
       case "PageUp": eat(); by(-screenOf(area(true)) * take(), false); return;
-      case "H": eat(); again = () => history.back(); history.back(); return;
-      case "L": eat(); again = () => history.forward(); history.forward(); return;
-      case "r": eat(); again = () => location.reload(); location.reload(); return;
-      case "i": eat(); S.mode = "PAGEKEYS"; say("Page keys"); return;
-      case "f": eat(); hintsOpen(false); return;
-      case "F": eat(); hintsOpen(true); return;
-      case "o": case "O": eat(); toApp("address"); return;
-      case "/": case "?": eat(); toApp("find"); return;
+      case "H": eat(); S.count = ""; again = () => history.back(); history.back(); return;
+      case "L": eat(); S.count = ""; again = () => history.forward(); history.forward(); return;
+      case "r": eat(); S.count = ""; again = () => location.reload(); location.reload(); return;
+      case "i": eat(); S.count = ""; S.mode = "PAGEKEYS"; say("Page keys"); return;
+      case "f": eat(); S.count = ""; hintsOpen(false); return;
+      case "F": eat(); S.count = ""; hintsOpen(true); return;
+      case "o": case "O": eat(); S.count = ""; toApp("address"); return;
+      case "/": case "?": eat(); S.count = ""; toApp("find"); return;
       case "+": eat(); for (let i = take(); i > 0; i--) toApp("zoomIn"); return;
       case "-": eat(); for (let i = take(); i > 0; i--) toApp("zoomOut"); return;
-      case "=": eat(); toApp("zoomReset"); return;
-      case ".": eat(); if (again) again(); else flash("nothing to do again"); return;
+      case "=": eat(); S.count = ""; toApp("zoomReset"); return;
+      case ".": eat(); S.count = ""; if (again) again(); else flash("nothing to do again"); return;
       case "Escape": eat(); reset(); hintsClose(); getSelection().removeAllRanges(); return;
       case "g": case "]": case "[": case "y": case "m": case "'": case "`": case ";":
         eat(); S.pending = k; return;
-      default: return;                                  /* the page keeps the rest */
+      default: S.count = ""; return;                     /* the page keeps the rest */
     }
   }
 
@@ -520,6 +534,7 @@
   function step(at, k, e) {
     if (at === "g") {
       if (k === "g") { to(S.count ? parseInt(S.count, 10) : 0, false); S.count = ""; return; }
+      S.count = "";
       if (k === "i") { field(false); return; }
       if (k === "u") { parent(); return; }
       if (k === "U") { root(); return; }
@@ -528,10 +543,11 @@
       flash("g" + k + " is not mapped");
       return;
     }
+    const n = take();
     if (at === "]" || at === "[") {
       const back = at === "[";
-      if (k === "]" || k === "[") { walk("]", back); return; }
-      if (WALK[k]) { walk(k, back); return; }
+      if (k === "]" || k === "[") { for (let i = 0; i < n; i++) walk("]", back); return; }
+      if (WALK[k]) { for (let i = 0; i < n; i++) walk(k, back); return; }
       flash(at + k + " is not mapped");
       return;
     }
@@ -568,10 +584,13 @@
     feedKeys(str) { for (const ch of String(str)) this.feed(ch); return this.state; },
     /* Land the glide at once, as the composer's scrollNow does. */
     scrollNow() {
-      if (GLIDE.raf) { cancelAnimationFrame(GLIDE.raf); GLIDE.raf = 0; }
-      if (GLIDE.el) {
-        if (GLIDE.side) GLIDE.el.scrollLeft = GLIDE.to; else GLIDE.el.scrollTop = GLIDE.to;
-        GLIDE.el.style.scrollBehavior = GLIDE.was || "";
+      if (GLIDE.raf) {
+        cancelAnimationFrame(GLIDE.raf);
+        GLIDE.raf = 0;
+        if (GLIDE.el) {
+          if (GLIDE.side) GLIDE.el.scrollLeft = GLIDE.to; else GLIDE.el.scrollTop = GLIDE.to;
+          GLIDE.el.style.scrollBehavior = GLIDE.was || "";
+        }
       }
       return GLIDE.el ? (GLIDE.side ? GLIDE.el.scrollLeft : GLIDE.el.scrollTop) : 0;
     },

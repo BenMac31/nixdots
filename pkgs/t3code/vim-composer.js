@@ -50,6 +50,7 @@
 
   const WORDCH = /[A-Za-z0-9_]/;
   const WS = /\s/;
+  const HWS = /[ \t]/;
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
   const S = {
@@ -59,13 +60,14 @@
     count: "",         // pending count digits
     operator: null,    // 'd' 'c' 'y' '>' '<' 'gu' 'gU' 'g~'
     opCount: "",
-    pending: null,     // 'f' 'F' 't' 'T' 'r' 'g' 'z' 'q' (quote reg) 'i' 'a'
+    pending: null,     // 'f' 'F' 't' 'T' 'r' 'g' 'z' 'reg' 'i' 'a'
     anchor: 0,         // visual anchor offset
     vpos: 0,           // visual cursor offset (vim's cursor sits ON a char)
+    wantCol: null,     // sticky column across j / k
     reg: { text: "", linewise: false },
     useClip: false,    // next y/p goes through the system clipboard ("+)
     lastFind: null,    // { cmd, ch }
-    dot: null,         // { run, insert }
+    dot: null,         // { run, insert, isInsert }
     rec: null,         // recording typed text for '.'
   };
 
@@ -73,7 +75,9 @@
 
   /* Build the composer's plain text plus a map back to DOM positions.
      ProseMirror fillers are skipped so an empty paragraph is one line, not
-     two, and a real <br> (HardBreak) is a newline. */
+     two, and a real <br> (HardBreak) is a newline. Non-editable node-view
+     chrome (codeblock headers, inline chips) is skipped so offsets never land
+     inside contenteditable="false" widgets. */
   function scan(root) {
     const segs = [];
     let text = "";
@@ -81,8 +85,9 @@
     const BLOCK = /^(P|DIV|LI|BLOCKQUOTE|PRE|H[1-6]|TD)$/;
     const hasBlockChild = (el) => {
       for (let k = el.firstChild; k; k = k.nextSibling) {
-        if (k.nodeType === 3 && (k.nodeValue || "").trim() !== "") return false;
-        if (k.nodeType === 1) return BLOCK.test(k.tagName) || /^(UL|OL|TABLE)$/.test(k.tagName);
+        if (k.nodeType === 1 && (BLOCK.test(k.tagName) || /^(UL|OL|TABLE)$/.test(k.tagName))) {
+          return true;
+        }
       }
       return false;
     };
@@ -114,9 +119,10 @@
           text += v;
           if (v.length) started = true;
         } else if (c.nodeType === 1) {
+          if (c.getAttribute && c.getAttribute("contenteditable") === "false") continue;
           if (c.tagName === "BR") {
             if (filler(c)) continue;
-            segs.push({ node: c, start: text.length, len: 0, br: true });
+            segs.push({ node: c, start: text.length, len: 1, br: true });
             text += "\n";
             started = true;
           } else if (BLOCK.test(c.tagName)) {
@@ -142,7 +148,7 @@
 
   function posToDom(map, pos) {
     for (const s of map.segs) {
-      if (s.len > 0 && pos >= s.start && pos <= s.start + s.len) {
+      if (!s.br && s.len > 0 && pos >= s.start && pos <= s.start + s.len) {
         return { node: s.node, offset: pos - s.start };
       }
     }
@@ -170,14 +176,33 @@
       }
       return 0;
     }
-    const child = node.childNodes[offset];
-    if (child) {
-      for (const s of map.segs) if (s.node === child) return s.start;
-      for (const s of map.segs) if (child.contains && child.contains(s.node)) return s.start;
+    const kids = node.childNodes;
+    /* Look at or after `offset` first for a real segment (skipping filler <br>
+       or non-editable nodes). */
+    for (let i = offset; i < kids.length; i++) {
+      const child = kids[i];
+      for (const s of map.segs) {
+        if (s.node === child || (child.contains && child.contains(s.node))) return s.start;
+      }
+    }
+    /* Otherwise, look backward from `offset - 1` for the end of the preceding
+       segment (including a real <br>, whose len is 1). */
+    for (let i = Math.min(offset - 1, kids.length - 1); i >= 0; i--) {
+      const child = kids[i];
+      let end = -1;
+      for (const s of map.segs) {
+        if (s.node === child || (child.contains && child.contains(s.node))) {
+          end = Math.max(end, s.start + s.len);
+        }
+      }
+      if (end >= 0) return end;
+    }
+    for (const s of map.segs) {
+      if (s.node === node) return s.start;
     }
     let end = 0;
     for (const s of map.segs) {
-      if (s.node === node || (node.contains && node.contains(s.node))) {
+      if (node.contains && node.contains(s.node)) {
         end = Math.max(end, s.start + s.len);
       }
     }
@@ -195,15 +220,45 @@
     };
   }
 
-  function select(map, from, to) {
-    const n = map.text.length;
-    const A = posToDom(map, clamp(from, 0, n));
-    const B = posToDom(map, clamp(to, 0, n));
-    const sel = window.getSelection();
-    try { sel.setBaseAndExtent(A.node, A.offset, B.node, B.offset); return true; }
-    catch { return false; }
+  /* Synchronously flush ProseMirror's DOMObserver.
+     Browser `selectionchange` and `MutationObserver` fire asynchronously, and
+     ProseMirror's keydown handler (`forceFlush`) is a no-op unless a flush was
+     already scheduled. Dispatching `selectionchange` synchronously calls
+     ProseMirror's `onSelectionChange -> flush()`, which drains pending
+     MutationObserver records into `view.state.doc` and updates
+     `view.state.selection` to match the live DOM selection before any
+     synthetic keydown (`o`/`O`/`hardBreak`/`undo`/`redo`) or subsequent edit. */
+  function syncPM() {
+    try { document.dispatchEvent(new Event("selectionchange")); } catch { /* ignore */ }
   }
-  const caretTo = (map, p) => select(map, p, p);
+
+  function select(map, from, to, noSync) {
+    const n = map.text.length;
+    const f = clamp(from, 0, n), t = clamp(to, 0, n);
+    const A = posToDom(map, f);
+    const B = posToDom(map, t);
+    const sel = window.getSelection();
+    try { sel.setBaseAndExtent(A.node, A.offset, B.node, B.offset); }
+    catch { return false; }
+    if (!noSync) {
+      syncPM();
+      /* ProseMirror's DOMObserver has a 200 ms post-focus guard that reverts a
+         collapsed selection at offset 0 back to its old state.selection (and
+         clears lastFocus). If that happened, apply once more now that
+         lastFocus is cleared. */
+      if (f === 0 && t === 0 && S.el) {
+        const c = here();
+        if (c && c.pos !== 0) {
+          const m2 = scan(S.el);
+          const A2 = posToDom(m2, 0);
+          try { sel.setBaseAndExtent(A2.node, A2.offset, A2.node, A2.offset); } catch { /* ignore */ }
+          syncPM();
+        }
+      }
+    }
+    return true;
+  }
+  const caretTo = (map, p, noSync) => select(map, p, p, noSync);
 
   /* Viewport rect of the character (or collapsed caret) at offset `p` in `map`.
      Used both to keep the caret scrolled into view and to place the normal-mode
@@ -338,10 +393,19 @@
 
   /* ------------------------------------------------------------ primitives - */
 
+  const SYNTH_META = {
+    Enter: { code: "Enter", keyCode: 13 },
+    z: { code: "KeyZ", keyCode: 90 },
+    Z: { code: "KeyZ", keyCode: 90 },
+  };
   function synth(key, mods) {
     if (!S.el) return;
+    const meta = SYNTH_META[key] || {};
     S.el.dispatchEvent(new KeyboardEvent("keydown", {
       key,
+      code: meta.code || "",
+      keyCode: meta.keyCode || 0,
+      which: meta.keyCode || 0,
       bubbles: false,
       cancelable: true,
       ctrlKey: !!(mods && mods.ctrl),
@@ -350,9 +414,9 @@
       metaKey: !!(mods && mods.meta),
     }));
   }
-  const undo = () => synth("z", { ctrl: true });
-  const redo = () => synth("z", { ctrl: true, shift: true });
-  const hardBreak = () => synth("Enter", { shift: true });
+  const undo = () => { syncPM(); synth("z", { ctrl: true }); };
+  const redo = () => { syncPM(); synth("z", { ctrl: true, shift: true }); };
+  const hardBreak = () => { syncPM(); synth("Enter", { shift: true }); };
   const delSel = () => { try { document.execCommand("delete"); } catch { /* ignore */ } };
   /* Delete text[a, b).
 
@@ -382,7 +446,7 @@
 
     for (let i = runs.length - 1; i >= 0; i--) {
       const m = scan(S.el);
-      if (select(m, runs[i][0], runs[i][1])) delSel();
+      if (select(m, runs[i][0], runs[i][1], true)) delSel();
     }
     /* Join the blocks the runs left behind. Convergent, not one per newline:
        emptying a paragraph sometimes removes it outright, and then there is
@@ -392,10 +456,11 @@
     for (let i = 0, cap = breaks.length + 3; i < cap; i++) {
       const m = scan(S.el);
       if (m.text === want || m.text.length <= want.length) break;
-      caretTo(m, Math.min(a, m.text.length));
+      caretTo(m, Math.min(a, m.text.length), true);
       try { document.execCommand("forwardDelete"); } catch { break; }
       if (scan(S.el).text.length >= m.text.length) break;
     }
+    syncPM();
     return true;
   }
   const insRaw = (s) => { if (s) { try { document.execCommand("insertText", false, s); } catch { /* ignore */ } } };
@@ -407,14 +472,15 @@
      back to front means every break lands with text already after it. */
   function insText(str) {
     const parts = String(str).split("\n");
-    if (parts.length === 1) { insRaw(parts[0]); return; }
+    if (parts.length === 1) { insRaw(parts[0]); syncPM(); return; }
     const c0 = here();
     if (!c0) {
-      for (let i = 0; i < parts.length; i++) { if (i) hardBreak(); if (parts[i]) insRaw(parts[i]); }
+      for (let i = 0; i < parts.length; i++) { if (i) hardBreak(); if (parts[i]) { insRaw(parts[i]); syncPM(); } }
       return;
     }
     const at = c0.pos;
     insRaw(parts.join(""));
+    syncPM();
     const stops = [];
     let off = at;
     for (let i = 0; i < parts.length - 1; i++) { off += parts[i].length; stops.push(off); }
@@ -445,6 +511,7 @@
     cut(m, to, p);
     const n = scan(S.el);
     const at = clamp(to, 0, n.text.length);
+    S.wantCol = null;
     caretTo(n, at);
     scrollCaretIntoView(n, at);
     return true;
@@ -452,45 +519,74 @@
 
   /* --------------------------------------------------------------- motions - */
 
-  const lineStart = (t, p) => { const i = t.lastIndexOf("\n", Math.max(0, p - 1)); return i < 0 ? 0 : i + 1; };
+  const lineStart = (t, p) => { if (p <= 0) return 0; const i = t.lastIndexOf("\n", p - 1); return i < 0 ? 0 : i + 1; };
   const lineEnd = (t, p) => { const i = t.indexOf("\n", p); return i < 0 ? t.length : i; };
   function firstNonBlank(t, p) {
     let i = lineStart(t, p); const e = lineEnd(t, p);
-    while (i < e && WS.test(t[i])) i++;
+    while (i < e && HWS.test(t[i])) i++;
     return i;
+  }
+  function lastNonBlank(t, p) {
+    const s = lineStart(t, p);
+    let e = lineEnd(t, p);
+    if (e === s) return s;
+    e--;
+    while (e > s && HWS.test(t[e])) e--;
+    return e;
   }
   const cls = (ch) => (ch === undefined ? 0 : WS.test(ch) ? 0 : WORDCH.test(ch) ? 1 : 2);
 
-  function downLine(t, p, n) {
-    const col = p - lineStart(t, p);
+  function downLine(t, p, n, wantCol) {
+    const col = wantCol != null ? wantCol : p - lineStart(t, p);
     let q = p;
     for (let i = 0; i < n; i++) { const e = lineEnd(t, q); if (e >= t.length) break; q = e + 1; }
     const s = lineStart(t, q), e = lineEnd(t, q);
     return Math.min(s + col, Math.max(s, e));
   }
-  function upLine(t, p, n) {
-    const col = p - lineStart(t, p);
+  function upLine(t, p, n, wantCol) {
+    const col = wantCol != null ? wantCol : p - lineStart(t, p);
     let q = p;
     for (let i = 0; i < n; i++) { const s = lineStart(t, q); if (s === 0) break; q = s - 1; }
     const s = lineStart(t, q), e = lineEnd(t, q);
     return Math.min(s + col, Math.max(s, e));
   }
 
-  function wordFwd(t, p, big) {
+  function wordFwd(t, p, big, forOp) {
     const n = t.length;
     if (p >= n) return n;
+    const le = lineEnd(t, p);
+    if (t[p] === "\n") {
+      if (forOp) return p;
+      let i = p + 1;
+      while (i < n && HWS.test(t[i])) i++;
+      return i;
+    }
     const c0 = big ? (WS.test(t[p]) ? 0 : 1) : cls(t[p]);
     let i = p;
     if (c0 !== 0) {
       while (i < n && (big ? !WS.test(t[i]) : cls(t[i]) === c0)) i++;
     }
-    while (i < n && WS.test(t[i])) i++;
+    if (forOp) {
+      /* dw/yw on the last word of a line never crosses the newline into the
+         next line (vim's `:help word` operator-pending rule). */
+      while (i < le && HWS.test(t[i])) i++;
+      return i;
+    }
+    while (i < n && WS.test(t[i])) {
+      if (t[i] === "\n" && i + 1 < n && t[i + 1] === "\n") return i + 1;
+      i++;
+    }
     return i;
   }
   function wordBack(t, p, big) {
     let i = p - 1;
-    while (i > 0 && WS.test(t[i])) i--;
+    if (i < 0) return 0;
+    while (i > 0 && WS.test(t[i])) {
+      if (t[i] === "\n" && t[i - 1] === "\n") return i;
+      i--;
+    }
     if (i <= 0) return 0;
+    if (t[i] === "\n") return i;
     const c = big ? 1 : cls(t[i]);
     while (i > 0 && (big ? !WS.test(t[i - 1]) : cls(t[i - 1]) === c)) i--;
     return Math.max(0, i);
@@ -504,22 +600,49 @@
     while (i + 1 < n && (big ? !WS.test(t[i + 1]) : cls(t[i + 1]) === c)) i++;
     return i;
   }
+  /* End of the current word starting at `p` (used for cw/cW so a 1-char word
+     or standing on the last char of a word does not devour the next word). */
+  function wordEndCur(t, p, big) {
+    const n = t.length;
+    if (p >= n) return p;
+    const c = big ? (WS.test(t[p]) ? 0 : 1) : cls(t[p]);
+    if (c === 0) return p;
+    let i = p;
+    while (i + 1 < n && (big ? !WS.test(t[i + 1]) : cls(t[i + 1]) === c)) i++;
+    return i;
+  }
+  /* ge / gE: end of the previous word / WORD. */
+  function wordEndBack(t, p, big) {
+    if (p <= 0) return 0;
+    let i = p;
+    const c0 = big ? (WS.test(t[i]) ? 0 : 1) : cls(t[i]);
+    if (c0 !== 0) {
+      while (i > 0 && (big ? !WS.test(t[i - 1]) : cls(t[i - 1]) === c0)) i--;
+    }
+    i--;
+    while (i > 0 && WS.test(t[i])) i--;
+    return Math.max(0, i);
+  }
 
-  /* f F t T, line-local as in vim */
-  function findChar(t, p, cmd, ch, count) {
+  /* f F t T, line-local as in vim.
+     Only repeats (`;` / `,`) skip an immediately adjacent match on t/T; a
+     fresh `t<ch>` or `dt<ch>` must stop on the match at p + 1. */
+  function findChar(t, p, cmd, ch, count, isRepeat) {
     const ls = lineStart(t, p), le = lineEnd(t, p);
     let i = p;
     for (let k = 0; k < count; k++) {
       if (cmd === "f" || cmd === "t") {
-        let j = t.indexOf(ch, i + 1);
-        if (cmd === "t" && k === 0 && j === i + 1 && count === 1) {
-          const j2 = t.indexOf(ch, i + 2);
-          if (j2 >= 0 && j2 <= le) j = j2;
-        }
-        if (j < 0 || j > le) return null;
+        let start = i + 1;
+        if (isRepeat && cmd === "t" && k === 0 && start < le && t[start] === ch) start++;
+        if (start >= le) return null;
+        const j = t.indexOf(ch, start);
+        if (j < 0 || j >= le) return null;
         i = j;
       } else {
-        const j = t.lastIndexOf(ch, i - 1);
+        let start = i - 1;
+        if (isRepeat && cmd === "T" && k === 0 && start >= ls && t[start] === ch) start--;
+        if (start < ls) return null;
+        const j = t.lastIndexOf(ch, start);
         if (j < 0 || j < ls) return null;
         i = j;
       }
@@ -555,25 +678,44 @@
     return null;
   }
 
-  function paraFwd(t, p) {
-    let i = lineEnd(t, p);
-    while (i < t.length) {
-      const s = i + 1, e = lineEnd(t, s);
-      if (s >= t.length) return t.length;
-      if (t.slice(s, e).trim() === "") return s;
-      i = e;
+  const isBlankLine = (t, s) => t.slice(s, lineEnd(t, s)).trim() === "";
+
+  function paraFwd(t, p, count) {
+    let cur = lineStart(t, p);
+    for (let k = 0; k < (count || 1); k++) {
+      /* Skip leading blank lines, then non-blank lines, landing on the next
+         blank line (or end of buffer), matching Vim's `}`. */
+      let seenNonBlank = !isBlankLine(t, cur);
+      let e = lineEnd(t, cur);
+      while (e < t.length) {
+        const s = e + 1;
+        const blank = isBlankLine(t, s);
+        if (seenNonBlank && blank) { cur = s; break; }
+        if (!blank) seenNonBlank = true;
+        e = lineEnd(t, s);
+        if (e >= t.length) { cur = t.length; break; }
+      }
+      if (e >= t.length) return t.length;
     }
-    return t.length;
+    return cur;
   }
-  function paraBack(t, p) {
-    let i = lineStart(t, p);
-    while (i > 0) {
-      const e = i - 1, s = lineStart(t, e);
-      if (t.slice(s, e).trim() === "") return s;
-      i = s;
-      if (s === 0) break;
+  function paraBack(t, p, count) {
+    let cur = lineStart(t, p);
+    for (let k = 0; k < (count || 1); k++) {
+      if (cur === 0) return 0;
+      let seenNonBlank = false;
+      let s = cur;
+      while (s > 0) {
+        const prevEnd = s - 1;
+        const prevStart = lineStart(t, prevEnd);
+        const blank = isBlankLine(t, prevStart);
+        if (seenNonBlank && blank) { cur = prevStart; break; }
+        if (!blank) seenNonBlank = true;
+        s = prevStart;
+        if (s === 0) { cur = 0; break; }
+      }
     }
-    return 0;
+    return cur;
   }
 
   /* --------------------------------------------------------- text objects - */
@@ -583,26 +725,60 @@
   function textObject(t, p, kind, which) {
     if (which === "w" || which === "W") {
       const big = which === "W";
-      if (WS.test(t[p] || "")) {
+      const ls = lineStart(t, p), le = lineEnd(t, p);
+      if (ls === le) return null;
+      const ch = t[p];
+      if (ch === undefined || ch === "\n") return null;
+      if (HWS.test(ch)) {
         let a = p, b = p;
-        while (a > 0 && WS.test(t[a - 1])) a--;
-        while (b < t.length && WS.test(t[b])) b++;
-        if (kind === "a" && b < t.length) {
+        while (a > ls && HWS.test(t[a - 1])) a--;
+        while (b < le && HWS.test(t[b])) b++;
+        if (kind === "a" && b < le) {
           const c2 = big ? 1 : cls(t[b]);
-          while (b < t.length && (big ? !WS.test(t[b]) : cls(t[b]) === c2)) b++;
+          while (b < le && (big ? !WS.test(t[b]) : cls(t[b]) === c2)) b++;
         }
         return { from: a, to: b };
       }
-      const c = big ? 1 : cls(t[p]);
+      const c = big ? 1 : cls(ch);
       let a = p, b = p;
-      while (a > 0 && (big ? !WS.test(t[a - 1]) : cls(t[a - 1]) === c)) a--;
-      while (b < t.length && (big ? !WS.test(t[b]) : cls(t[b]) === c)) b++;
+      while (a > ls && (big ? !WS.test(t[a - 1]) : cls(t[a - 1]) === c)) a--;
+      while (b < le && (big ? !WS.test(t[b]) : cls(t[b]) === c)) b++;
       if (kind === "a") {
         const b0 = b;
-        while (b < t.length && WS.test(t[b])) b++;
-        if (b === b0) while (a > 0 && WS.test(t[a - 1])) a--;
+        while (b < le && HWS.test(t[b])) b++;
+        if (b === b0) while (a > ls && HWS.test(t[a - 1])) a--;
       }
       return { from: a, to: b };
+    }
+
+    if (which === "p") {
+      const ls = lineStart(t, p);
+      const blank = isBlankLine(t, ls);
+      let a = ls;
+      while (a > 0) {
+        const ps = lineStart(t, a - 1);
+        if (isBlankLine(t, ps) !== blank) break;
+        a = ps;
+      }
+      let b = lineEnd(t, ls);
+      while (b < t.length) {
+        const ns = b + 1;
+        if (isBlankLine(t, ns) !== blank) break;
+        b = lineEnd(t, ns);
+      }
+      if (kind === "a") {
+        if (!blank && b < t.length) {
+          let b2 = b;
+          while (b2 < t.length && isBlankLine(t, b2 + 1)) b2 = lineEnd(t, b2 + 1);
+          if (b2 > b) b = b2;
+          else if (a > 0) {
+            while (a > 0 && isBlankLine(t, lineStart(t, a - 1))) a = lineStart(t, a - 1);
+          }
+        } else if (blank && b < t.length) {
+          while (b < t.length && !isBlankLine(t, b + 1)) b = lineEnd(t, b + 1);
+        }
+      }
+      return { from: a, to: b, linewise: true };
     }
 
     if (QUOTES.test(which)) {
@@ -611,7 +787,7 @@
       while (i < le) {
         if (t[i] === which) {
           const j = t.indexOf(which, i + 1);
-          if (j < 0 || j > le) break;
+          if (j < 0 || j >= le) break;
           if (p <= j) { open = i; close = j; break; }
           i = j + 1;
         } else i++;
@@ -620,14 +796,27 @@
       return kind === "i" ? { from: open + 1, to: close } : { from: open, to: close + 1 };
     }
 
-    const map = { "(": "(", ")": "(", b: "(", "[": "[", "]": "[", "{": "{", "}": "{", B: "{" };
+    const map = {
+      "(": "(", ")": "(", b: "(",
+      "[": "[", "]": "[",
+      "{": "{", "}": "{", B: "{",
+      "<": "<", ">": "<",
+    };
+    const pairs = { "(": ")", "[": "]", "{": "}", "<": ">" };
     const open = map[which];
     if (!open) return null;
-    const close = CLOSERS[open];
+    const close = pairs[open];
     let depth = 0, a = -1;
     for (let i = p; i >= 0; i--) {
       if (t[i] === close && i !== p) depth++;
       else if (t[i] === open) { if (depth === 0) { a = i; break; } depth--; }
+    }
+    /* Vim also searches forward on the current line when cursor is before the
+       opening delimiter (e.g. `ci(` on `f` of `foo(bar)`). */
+    if (a < 0) {
+      const le = lineEnd(t, p);
+      const j = t.indexOf(open, p);
+      if (j >= 0 && j < le) a = j;
     }
     if (a < 0) return null;
     depth = 0;
@@ -679,6 +868,7 @@
     if (linewise) { a = lineStart(t, a); b = lineEnd(t, b); }
     a = clamp(a, 0, t.length); b = clamp(b, 0, t.length);
     const body = t.slice(a, b);
+    S.wantCol = null;
 
     if (op === "y") {
       setReg(body, linewise);
@@ -693,7 +883,7 @@
         : body.replace(/[A-Za-z]/g, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
       if (cut(map, a, b)) insText(out);
       const m2 = scan(S.el);
-      caretTo(m2, clamp(a, 0, m2.text.length));
+      caretTo(m2, clampNormal(m2, clamp(a, 0, m2.text.length)));
       setMode(NORMAL);
       return;
     }
@@ -706,10 +896,15 @@
     }
     cut(map, ra, rb);
     if (op === "c") {
+      const m2 = scan(S.el);
+      caretTo(m2, clamp(ra, 0, m2.text.length));
       setMode(INSERT, true);
     } else {
       const m2 = scan(S.el);
-      caretTo(m2, clampNormal(m2, clamp(ra, 0, m2.text.length)));
+      const land = linewise
+        ? firstNonBlank(m2.text, clamp(ra, 0, m2.text.length))
+        : clampNormal(m2, clamp(ra, 0, m2.text.length));
+      caretTo(m2, land);
       setMode(NORMAL);
     }
   }
@@ -721,9 +916,9 @@
     return clamp(p, 0, t.length);
   }
 
-  async function doPaste(before, count) {
-    let reg = S.reg;
-    if (S.useClip) {
+  async function doPaste(before, count, overrideReg) {
+    let reg = overrideReg || S.reg;
+    if (!overrideReg && S.useClip) {
       S.useClip = false;
       try { reg = { text: await navigator.clipboard.readText(), linewise: false }; }
       catch { /* keep the internal register */ }
@@ -732,10 +927,13 @@
     const map = scan(S.el);
     const t = map.text;
     const ctx = here();
-    const pos = ctx ? ctx.pos : 0;
-    const body = reg.text.repeat(Math.max(1, count));
+    const pos = ctx ? clampNormal(map, ctx.pos) : 0;
+    const reps = Math.max(1, count || 1);
+    S.wantCol = null;
     if (reg.linewise) {
-      const block = body.replace(/\n$/, "");
+      const unit = reg.text.replace(/\n$/, "");
+      const block = Array(reps).fill(unit).join("\n");
+      const targetLineStart = before ? lineStart(t, pos) : lineEnd(t, pos) + 1;
       if (before) {
         caretTo(map, lineStart(t, pos));
         insText(block + "\n");
@@ -744,66 +942,154 @@
         insText("\n" + block);
       }
       const m2 = scan(S.el);
-      const ctx2 = here();
-      if (ctx2) caretTo(m2, firstNonBlank(m2.text, clamp(ctx2.pos, 0, m2.text.length)));
+      const land = firstNonBlank(m2.text, clamp(targetLineStart, 0, m2.text.length));
+      caretTo(m2, land);
+      scrollCaretIntoView(m2, land);
     } else {
-      caretTo(map, before ? pos : Math.min(t.length, pos + 1));
+      const body = reg.text.repeat(reps);
+      const insAt = before ? pos : Math.min(lineEnd(t, pos), pos + 1);
+      caretTo(map, insAt);
       insText(body);
       const m2 = scan(S.el);
-      const ctx2 = here();
-      if (ctx2) caretTo(m2, clampNormal(m2, ctx2.pos - 1));
+      const land = clampNormal(m2, clamp(insAt + body.length - 1, 0, m2.text.length));
+      caretTo(m2, land);
+      scrollCaretIntoView(m2, land);
     }
     setMode(NORMAL);
     refresh();
   }
 
+  function scrollCaretAlign(align) {
+    if (!S.el || !S.el.isConnected) return;
+    const m = scan(S.el), c = here();
+    if (!c) return;
+    const p = S.mode === NORMAL ? clampNormal(m, c.pos) : c.pos;
+    for (let sc = S.el; sc && sc !== document.body && sc !== document.documentElement; sc = sc.parentElement) {
+      const cs = getComputedStyle(sc);
+      if (!(sc.scrollHeight > sc.clientHeight + 1 && /auto|scroll/.test(cs.overflowY))) continue;
+      const rect = caretRect(m, p);
+      if (!rect) return;
+      const box = sc.getBoundingClientRect();
+      const viewTop = box.top + sc.clientTop;
+      const contentTop = sc.scrollTop + rect.top - viewTop;
+      const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
+      const next = align === "top" ? contentTop - 4
+        : align === "bottom" ? contentTop + rect.height - sc.clientHeight + 4
+        : contentTop + rect.height / 2 - sc.clientHeight / 2;
+      sc.scrollTop = clamp(next, 0, maxTop);
+      return;
+    }
+  }
+
+  function halfPageComposer(dir, count) {
+    if (!S.el || !S.el.isConnected) return;
+    const c = here();
+    if (!c) return;
+    const m = c.map, t = m.text;
+    const cs = getComputedStyle(S.el);
+    const lh = parseFloat(cs.lineHeight) || (parseFloat(cs.fontSize) * 1.4) || 20;
+    const lines = Math.max(1, Math.floor(S.el.clientHeight / lh / 2)) * Math.max(1, count || 1);
+    const visual = S.mode === VISUAL || S.mode === VLINE;
+    const cur = visual ? clamp(S.vpos, 0, t.length) : clampNormal(m, c.pos);
+    const moved = dir > 0 ? downLine(t, cur, lines, 0) : upLine(t, cur, lines, 0);
+    const to = firstNonBlank(t, moved);
+    S.wantCol = null;
+    if (visual) {
+      S.vpos = clampNormal(m, to);
+      paintVisual();
+    } else {
+      const land = clampNormal(m, to);
+      caretTo(m, land);
+      scrollCaretIntoView(m, land);
+    }
+    refresh();
+  }
+
   /* --------------------------------------------------------------- motions - */
 
-  function motionFor(k, t, pos, count) {
+  function motionFor(k, t, pos, count, forOp) {
+    const vertical = k === "j" || k === "k";
+    const want = vertical ? (S.wantCol != null ? S.wantCol : pos - lineStart(t, pos)) : null;
     switch (k) {
       case "h": return { to: Math.max(lineStart(t, pos), pos - count) };
       case "l": return { to: Math.min(lineEnd(t, pos), pos + count) };
       case " ": return { to: Math.min(t.length, pos + count) };
-      case "j": case "+": return { to: downLine(t, pos, count), linewise: true };
-      case "k": case "-": return { to: upLine(t, pos, count), linewise: true };
-      case "w": { let p = pos; for (let i = 0; i < count; i++) p = wordFwd(t, p, false); return { to: p }; }
-      case "W": { let p = pos; for (let i = 0; i < count; i++) p = wordFwd(t, p, true); return { to: p }; }
+      case "j": {
+        if (forOp && lineEnd(t, pos) >= t.length) return null;
+        return { to: downLine(t, pos, count, want), linewise: true, vertical: true, want };
+      }
+      case "k": {
+        if (forOp && lineStart(t, pos) === 0) return null;
+        return { to: upLine(t, pos, count, want), linewise: true, vertical: true, want };
+      }
+      case "+": {
+        if (forOp && lineEnd(t, pos) >= t.length) return null;
+        return { to: firstNonBlank(t, downLine(t, pos, count, 0)), linewise: true };
+      }
+      case "-": {
+        if (forOp && lineStart(t, pos) === 0) return null;
+        return { to: firstNonBlank(t, upLine(t, pos, count, 0)), linewise: true };
+      }
+      case "w": { let p = pos; for (let i = 0; i < count; i++) p = wordFwd(t, p, false, forOp && i === count - 1); return { to: p }; }
+      case "W": { let p = pos; for (let i = 0; i < count; i++) p = wordFwd(t, p, true, forOp && i === count - 1); return { to: p }; }
       case "b": { let p = pos; for (let i = 0; i < count; i++) p = wordBack(t, p, false); return { to: p }; }
       case "B": { let p = pos; for (let i = 0; i < count; i++) p = wordBack(t, p, true); return { to: p }; }
       case "e": { let p = pos; for (let i = 0; i < count; i++) p = wordEnd(t, p, false); return { to: p, inclusive: true }; }
       case "E": { let p = pos; for (let i = 0; i < count; i++) p = wordEnd(t, p, true); return { to: p, inclusive: true }; }
       case "0": return { to: lineStart(t, pos) };
       case "^": return { to: firstNonBlank(t, pos) };
-      case "$": { let p = pos; for (let i = 1; i < count; i++) p = downLine(t, p, 1); return { to: lineEnd(t, p), inclusive: true }; }
+      case "$": { let p = pos; for (let i = 1; i < count; i++) p = downLine(t, p, 1, 0); return { to: lineEnd(t, p), inclusive: true, want: Infinity }; }
       case "G": return { to: firstNonBlank(t, lineAt(t, count > 1 ? count : Number.MAX_SAFE_INTEGER)), linewise: true };
-      case "{": return { to: paraBack(t, pos) };
-      case "}": return { to: paraFwd(t, pos) };
+      case "{": return { to: paraBack(t, pos, count) };
+      case "}": return { to: paraFwd(t, pos, count) };
       case "%": { const m = matchPair(t, pos); return m == null ? null : { to: m, inclusive: true }; }
       case ";": case ",": {
         if (!S.lastFind) return null;
         let { cmd, ch } = S.lastFind;
         if (k === ",") cmd = { f: "F", F: "f", t: "T", T: "t" }[cmd];
-        const r = findChar(t, pos, cmd, ch, count);
+        const r = findChar(t, pos, cmd, ch, count, true);
         return r == null ? null : { to: r, inclusive: cmd === "f" || cmd === "t" };
       }
       default: return null;
     }
   }
 
-  function applyMotion(m, pos) {
+  function motionRange(m, pos, len) {
+    if (m.inclusive) {
+      if (m.to >= pos) return [pos, Math.min(len, m.to + 1)];
+      return [m.to, Math.min(len, pos + 1)];
+    }
+    return [pos, m.to];
+  }
+
+  function applyMotion(m, pos, makeMotion) {
     if (!m) { reset(); refresh(); return; }
     const map = scan(S.el);
     if (S.operator) {
       const op = S.operator;
       S.operator = null;
-      const to = m.inclusive ? m.to + 1 : m.to;
-      const from = pos;
-      recordDot(() => runOperator(op, from, to, !!m.linewise));
+      const [from, to] = motionRange(m, pos, map.text.length);
+      if (op !== "y") {
+        const repeatFn = makeMotion
+          ? () => {
+              const m0 = scan(S.el), c0 = here();
+              if (!c0) return;
+              const p0 = clampNormal(m0, c0.pos);
+              const rm = makeMotion(m0.text, p0);
+              if (!rm) return;
+              const [rf, rt] = motionRange(rm, p0, m0.text.length);
+              runOperator(op, rf, rt, !!rm.linewise);
+            }
+          : () => runOperator(op, from, to, !!m.linewise);
+        recordDot(repeatFn, op === "c");
+      }
       runOperator(op, from, to, !!m.linewise);
     } else if (S.mode === VISUAL || S.mode === VLINE) {
-      S.vpos = clamp(m.to, 0, map.text.length);
+      S.wantCol = m.vertical ? m.want : (m.want === Infinity ? Infinity : null);
+      S.vpos = clampNormal(map, m.to);
       paintVisual();
     } else {
+      S.wantCol = m.vertical ? m.want : (m.want === Infinity ? Infinity : null);
       const to = clampNormal(map, m.to);
       caretTo(map, to);
       scrollCaretIntoView(map, to);
@@ -814,7 +1100,7 @@
 
   /* ------------------------------------------------------------------ dot -- */
 
-  function recordDot(run) { S.dot = { run, insert: null }; }
+  function recordDot(run, isInsert) { S.dot = { run, insert: null, isInsert: !!isInsert }; }
 
   /* ---------------------------------------------------------------- modes -- */
 
@@ -878,6 +1164,48 @@
     caretTo(m, clampNormal(m, S.vpos));
   }
 
+  function openLine(open) {
+    const m = scan(S.el), c = here();
+    if (!c) return;
+    const p = clampNormal(m, c.pos);
+    if (open === "o") {
+      caretTo(m, lineEnd(m.text, p));
+      hardBreak();
+    } else {
+      caretTo(m, lineStart(m.text, p));
+      hardBreak();
+      const m2 = scan(S.el), c2 = here();
+      if (c2) caretTo(m2, Math.max(0, lineStart(m2.text, c2.pos) - 1));
+    }
+    S.wantCol = null;
+  }
+
+  function joinLines(count, addSpace) {
+    const c0 = here();
+    if (!c0) return;
+    const p = clampNormal(c0.map, c0.pos);
+    let joinAt = p;
+    for (let i = 0; i < count - 1; i++) {
+      const m = scan(S.el);
+      const le = lineEnd(m.text, p);
+      if (le >= m.text.length) break;
+      let e = le + 1;
+      if (addSpace) while (e < m.text.length && HWS.test(m.text[e])) e++;
+      const prevChar = le > lineStart(m.text, p) ? m.text[le - 1] : "";
+      const nextChar = e < m.text.length ? m.text[e] : "";
+      const needSpace = addSpace && prevChar !== "" && !HWS.test(prevChar) && nextChar !== "" && nextChar !== "\n" && nextChar !== ")";
+      joinAt = le;
+      if (cut(m, le, e) && needSpace) {
+        caretTo(scan(S.el), le);
+        insRaw(" ");
+        syncPM();
+      }
+    }
+    const m2 = scan(S.el);
+    S.wantCol = null;
+    caretTo(m2, clampNormal(m2, joinAt));
+  }
+
   /* ------------------------------------------------------------- commands -- */
 
   function handleKey(k) {
@@ -890,25 +1218,58 @@
     /* ---- pending single-character consumers ---- */
     if (S.pending === "r") {
       S.pending = null;
-      if (k.length !== 1) { reset(); refresh(); return; }
+      if (k !== "Enter" && k.length !== 1) { reset(); refresh(); return; }
+      if (visual) {
+        const r = visualRange();
+        const ch = k === "Enter" ? "\n" : k;
+        const body = t.slice(r.from, r.to);
+        const out = ch === "\n" ? "\n" : body.replace(/[^\n]/g, ch);
+        if (cut(map, r.from, r.to)) insText(out);
+        const m2 = scan(S.el);
+        caretTo(m2, clampNormal(m2, clamp(r.from, 0, m2.text.length)));
+        setMode(NORMAL);
+        refresh();
+        return;
+      }
       const n = takeCount();
       const run = () => {
         const m = scan(S.el), c = here();
         if (!c) return;
         const p = clampNormal(m, c.pos);
         const b = Math.min(lineEnd(m.text, p), p + n);
-        if (cut(m, p, b)) insRaw(k.repeat(b - p));
-        const m2 = scan(S.el);
-        caretTo(m2, clampNormal(m2, b - 1));
+        if (b <= p) return;
+        if (k === "Enter") {
+          cut(m, p, b);
+          caretTo(scan(S.el), p);
+          hardBreak();
+          const m2 = scan(S.el);
+          caretTo(m2, firstNonBlank(m2.text, Math.min(m2.text.length, p + 1)));
+        } else {
+          if (cut(m, p, b)) { insRaw(k.repeat(b - p)); syncPM(); }
+          const m2 = scan(S.el);
+          caretTo(m2, clampNormal(m2, b - 1));
+        }
+        S.wantCol = null;
       };
-      recordDot(run); run(); setMode(NORMAL); refresh(); return;
+      recordDot(run, false); run(); setMode(NORMAL); refresh(); return;
+    }
+    if (S.pending === "z") {
+      S.pending = null;
+      if (k === "z") scrollCaretAlign("center");
+      else if (k === "t") scrollCaretAlign("top");
+      else if (k === "b") scrollCaretAlign("bottom");
+      reset(); refresh(); return;
     }
     if (S.pending === "f" || S.pending === "F" || S.pending === "t" || S.pending === "T") {
       const cmd = S.pending; S.pending = null;
       if (k.length !== 1) { reset(); refresh(); return; }
+      const n = takeCount();
       S.lastFind = { cmd, ch: k };
-      const r = findChar(t, pos, cmd, k, takeCount());
-      applyMotion(r == null ? null : { to: r, inclusive: cmd === "f" || cmd === "t" }, pos);
+      const make = (txt, p0) => {
+        const r = findChar(txt, p0, cmd, k, n, false);
+        return r == null ? null : { to: r, inclusive: cmd === "f" || cmd === "t" };
+      };
+      applyMotion(make(t, pos), pos, make);
       return;
     }
     if (S.pending === "reg") {
@@ -922,35 +1283,90 @@
       if (!ob) { reset(); refresh(); return; }
       if (S.operator) {
         const op = S.operator; S.operator = null;
-        recordDot(() => runOperator(op, ob.from, ob.to, false));
-        runOperator(op, ob.from, ob.to, false);
+        if (op !== "y") {
+          recordDot(() => {
+            const m0 = scan(S.el), c0 = here();
+            if (!c0) return;
+            const ob0 = textObject(m0.text, clampNormal(m0, c0.pos), kind, k);
+            if (ob0) runOperator(op, ob0.from, ob0.to, !!ob0.linewise);
+          }, op === "c");
+        }
+        runOperator(op, ob.from, ob.to, !!ob.linewise);
       } else if (visual) {
-        S.anchor = ob.from; S.vpos = Math.max(ob.from, ob.to - 1);
-        paintVisual();
+        if (ob.to > ob.from) {
+          S.anchor = ob.from; S.vpos = ob.to - 1;
+          if (ob.linewise) S.mode = VLINE;
+          paintVisual();
+        }
       }
       refresh(); return;
     }
     if (S.pending === "g") {
       S.pending = null;
       if (k === "g") {
-        const n = parseInt(S.count || "0", 10) || 0;
-        S.count = "";
-        applyMotion({ to: firstNonBlank(t, lineAt(t, n || 1)), linewise: true }, pos);
+        const n = (S.count || S.opCount) ? takeCount() : 0;
+        const make = (txt) => ({ to: firstNonBlank(txt, lineAt(txt, n || 1)), linewise: true });
+        applyMotion(make(t), pos, make);
         return;
       }
       if (k === "u" || k === "U" || k === "~") {
-        if (visual) { const r = visualRange(); runOperator("g" + k, r.from, r.to, r.linewise); }
-        else S.operator = "g" + k;
+        const gop = "g" + k;
+        if (visual) {
+          const r = visualRange();
+          runOperator(gop, r.from, r.to, r.linewise);
+        } else if (S.operator === gop) {
+          /* gugu / gUgU / g~g~ -> linewise */
+          const n = takeCount();
+          S.operator = null;
+          const run = () => {
+            const m0 = scan(S.el), c0 = here();
+            if (!c0) return;
+            const p0 = clampNormal(m0, c0.pos);
+            runOperator(gop, lineStart(m0.text, p0), lineEnd(m0.text, downLine(m0.text, p0, n - 1, 0)), true);
+          };
+          recordDot(run, false);
+          run();
+        } else if (!S.operator) {
+          S.operator = gop;
+          S.opCount = S.count; S.count = "";
+        } else {
+          reset();
+        }
         refresh(); return;
       }
-      if (k === "e" || k === "E") { applyMotion({ to: wordBack(t, pos, k === "E"), inclusive: true }, pos); return; }
-      if (k === "_") { applyMotion({ to: lineEnd(t, pos), inclusive: true }, pos); return; }
+      if (k === "e" || k === "E") {
+        const n = takeCount(), big = k === "E";
+        const make = (txt, p0) => {
+          let q = p0;
+          for (let i = 0; i < n; i++) q = wordEndBack(txt, q, big);
+          return { to: q, inclusive: true };
+        };
+        applyMotion(make(t, pos), pos, make);
+        return;
+      }
+      if (k === "_") {
+        const n = takeCount();
+        const make = (txt, p0) => {
+          const lineP = n > 1 ? downLine(txt, p0, n - 1, 0) : p0;
+          return { to: lastNonBlank(txt, lineP), inclusive: true };
+        };
+        applyMotion(make(t, pos), pos, make);
+        return;
+      }
+      if (k === "J" && !S.operator) {
+        const n = Math.max(2, takeCount());
+        const run = () => joinLines(n, false);
+        recordDot(run, false);
+        run();
+        scrollCaretIntoView();
+        refresh(); return;
+      }
       reset(); refresh(); return;
     }
 
     /* ---- counts, registers ---- */
     if (/[1-9]/.test(k) || (k === "0" && S.count)) { S.count += k; refresh(); return; }
-    if (k === '"') { S.pending = "reg"; refresh(); return; }
+    if (k === '"' && !S.operator) { S.pending = "reg"; refresh(); return; }
 
     /* ---- visual-only shorthands ---- */
     if (visual) {
@@ -958,37 +1374,96 @@
         const a = S.anchor; S.anchor = S.vpos; S.vpos = a;
         paintVisual(); refresh(); return;
       }
-      if (k === "x" || k === "s") {
+      if (k === "x" || k === "s" || k === "d" || k === "c" || k === "y" || k === ">" || k === "<") {
         const r = visualRange();
-        runOperator(k === "x" ? "d" : "c", r.from, r.to, r.linewise);
+        const op = k === "x" ? "d" : k === "s" ? "c" : k;
+        runOperator(op, r.from, r.to, r.linewise);
         refresh(); return;
       }
-      if (k === "p") {
+      if (k === "X" || k === "D" || k === "C" || k === "S" || k === "Y") {
         const r = visualRange();
-        setReg(t.slice(r.from, r.to), r.linewise);
-        cut(scan(S.el), r.from, r.to);
+        const op = (k === "X" || k === "D") ? "d" : (k === "C" || k === "S") ? "c" : "y";
+        runOperator(op, r.from, r.to, true);
+        refresh(); return;
+      }
+      if (k === "~" || k === "u" || k === "U") {
+        const r = visualRange();
+        const op = k === "~" ? "g~" : k === "u" ? "gu" : "gU";
+        runOperator(op, r.from, r.to, r.linewise);
+        refresh(); return;
+      }
+      if (k === "J") {
+        const r = visualRange();
+        const lines = t.slice(lineStart(t, r.from), lineEnd(t, Math.max(r.from, r.to - 1))).split("\n").length;
+        caretTo(map, lineStart(t, r.from));
         setMode(NORMAL);
-        void doPaste(true, 1);
+        joinLines(Math.max(2, lines), true);
+        refresh(); return;
+      }
+      if (k === "p" || k === "P") {
+        const r = visualRange();
+        const savedReg = S.reg;
+        const wantClip = S.useClip;
+        S.useClip = false;
+        const replaced = { text: t.slice(r.from, r.to), linewise: r.linewise };
+        (async () => {
+          let toPut = savedReg;
+          if (wantClip) {
+            try { toPut = { text: await navigator.clipboard.readText(), linewise: false }; }
+            catch { /* keep savedReg */ }
+          }
+          cut(scan(S.el), r.from, r.to);
+          const m2 = scan(S.el);
+          caretTo(m2, clamp(r.from, 0, m2.text.length));
+          if (toPut && toPut.text) {
+            if (toPut.linewise && !r.linewise) {
+              insText("\n" + toPut.text.replace(/\n$/, "") + "\n");
+            } else {
+              insText(toPut.text);
+            }
+          }
+          if (k === "p") S.reg = replaced;
+          const m3 = scan(S.el);
+          caretTo(m3, clampNormal(m3, clamp(r.from, 0, m3.text.length)));
+          setMode(NORMAL);
+          refresh();
+        })();
         return;
       }
+      if (k === "r") { S.pending = "r"; refresh(); return; }
       if (k === "v") { if (S.mode === VISUAL) { setMode(NORMAL); collapse(); } else { S.mode = VISUAL; paintVisual(); } refresh(); return; }
       if (k === "V") { if (S.mode === VLINE) { setMode(NORMAL); collapse(); } else { S.mode = VLINE; paintVisual(); } refresh(); return; }
     }
 
+    /* ---- doubled guu / gUU / g~~ ---- */
+    if ((S.operator === "gu" && k === "u") || (S.operator === "gU" && k === "U") || (S.operator === "g~" && k === "~")) {
+      const op = S.operator;
+      const n = takeCount();
+      S.operator = null;
+      const run = () => {
+        const m0 = scan(S.el), c0 = here();
+        if (!c0) return;
+        const p0 = clampNormal(m0, c0.pos);
+        runOperator(op, lineStart(m0.text, p0), lineEnd(m0.text, downLine(m0.text, p0, n - 1, 0)), true);
+      };
+      recordDot(run, false);
+      run();
+      refresh(); return;
+    }
+
     /* ---- operators ---- */
     if (k === "d" || k === "c" || k === "y" || k === ">" || k === "<") {
-      if (visual) {
-        const r = visualRange();
-        runOperator(k, r.from, r.to, r.linewise);
-        refresh(); return;
-      }
       if (S.operator === k) {                       /* dd cc yy >> << */
         const n = takeCount();
-        const a = lineStart(t, pos);
-        const b = lineEnd(t, downLine(t, pos, n - 1));
         S.operator = null;
-        recordDot(() => runOperator(k, a, b, true));
-        runOperator(k, a, b, true);
+        const run = () => {
+          const m0 = scan(S.el), c0 = here();
+          if (!c0) return;
+          const p0 = clampNormal(m0, c0.pos);
+          runOperator(k, lineStart(m0.text, p0), lineEnd(m0.text, downLine(m0.text, p0, n - 1, 0)), true);
+        };
+        if (k !== "y") recordDot(run, k === "c");
+        run();
         refresh(); return;
       }
       if (S.operator) { reset(); refresh(); return; }
@@ -999,38 +1474,92 @@
     if (k === "g") { S.pending = "g"; refresh(); return; }
     if (k === "i" || k === "a") {
       if (S.operator || visual) { S.pending = k; refresh(); return; }
+      const cmd = k;
       const run = () => {
         const m = scan(S.el), c = here();
         if (!c) return;
         const p = clampNormal(m, c.pos);
-        caretTo(m, k === "a" ? Math.min(m.text.length, p + 1) : p);
+        caretTo(m, cmd === "a" ? Math.min(lineEnd(m.text, p), p + 1) : p);
+        S.wantCol = null;
       };
       run();
-      S.dot = { run, insert: null };
+      recordDot(run, true);
       setMode(INSERT, true);
       refresh(); return;
     }
 
+    /* ---- operator-pending: only f/F/t/T, G, and motions are valid ---- */
+    if (S.operator) {
+      if (k === "f" || k === "F" || k === "t" || k === "T") { S.pending = k; refresh(); return; }
+      if (k === "G") {
+        const n = (S.count || S.opCount) ? takeCount() : 0;
+        const make = (txt) => ({ to: firstNonBlank(txt, n ? lineAt(txt, n) : lineStart(txt, txt.length)), linewise: true });
+        applyMotion(make(t), pos, make);
+        return;
+      }
+      const n = takeCount();
+      if (S.operator === "c" && (k === "w" || k === "W")) {
+        const big = k === "W";
+        const make = (txt, p0) => {
+          if (txt[p0] === "\n" || p0 >= txt.length) return { to: p0 };
+          if (HWS.test(txt[p0])) {
+            /* cw on horizontal whitespace changes just the whitespace up to the
+               next non-blank on the same line (or end of line). */
+            let q = p0;
+            const le = lineEnd(txt, p0);
+            while (q < le && HWS.test(txt[q])) q++;
+            if (n === 1) return { to: q };
+            q = wordEndCur(txt, q, big);
+            for (let i = 2; i < n; i++) q = wordEnd(txt, q, big);
+            return { to: q, inclusive: true };
+          }
+          let q = wordEndCur(txt, p0, big);
+          for (let i = 1; i < n; i++) q = wordEnd(txt, q, big);
+          return { to: q, inclusive: true };
+        };
+        applyMotion(make(t, pos), pos, make);
+        return;
+      }
+      const make = (txt, p0) => motionFor(k, txt, p0, n, true);
+      const m = make(t, pos);
+      if (m) { applyMotion(m, pos, make); return; }
+      reset();
+      refresh();
+      return;
+    }
+
     switch (k) {
       case "f": case "F": case "t": case "T": S.pending = k; refresh(); return;
-      case "I": { caretTo(map, firstNonBlank(t, pos)); S.dot = null; setMode(INSERT, true); break; }
-      case "A": { caretTo(map, lineEnd(t, pos)); S.dot = null; setMode(INSERT, true); break; }
-      case "o": case "O": {
-        const open = k;
+      case "z": S.pending = "z"; refresh(); return;
+      case "I": {
         const run = () => {
           const m = scan(S.el), c = here();
           if (!c) return;
-          const p = c.pos;
-          if (open === "o") { caretTo(m, lineEnd(m.text, p)); hardBreak(); }
-          else {
-            caretTo(m, lineStart(m.text, p));
-            hardBreak();
-            const m2 = scan(S.el), c2 = here();
-            if (c2) caretTo(m2, Math.max(0, lineStart(m2.text, c2.pos) - 1));
-          }
+          caretTo(m, firstNonBlank(m.text, clampNormal(m, c.pos)));
+          S.wantCol = null;
         };
         run();
-        S.dot = { run, insert: null };
+        recordDot(run, true);
+        setMode(INSERT, true);
+        break;
+      }
+      case "A": {
+        const run = () => {
+          const m = scan(S.el), c = here();
+          if (!c) return;
+          caretTo(m, lineEnd(m.text, clampNormal(m, c.pos)));
+          S.wantCol = null;
+        };
+        run();
+        recordDot(run, true);
+        setMode(INSERT, true);
+        break;
+      }
+      case "o": case "O": {
+        const open = k;
+        const run = () => openLine(open);
+        run();
+        recordDot(run, true);
         setMode(INSERT, true);
         break;
       }
@@ -1041,31 +1570,79 @@
           if (!c) return;
           const p = clampNormal(m, c.pos);
           const b = Math.min(lineEnd(m.text, p), p + n);
+          if (b <= p) return;
           setReg(m.text.slice(p, b), false);
           cut(m, p, b);
           const m2 = scan(S.el);
+          S.wantCol = null;
           caretTo(m2, clampNormal(m2, p));
         };
-        recordDot(run); run(); break;
+        recordDot(run, false); run(); break;
       }
       case "X": {
         const n = takeCount();
         const run = () => {
           const m = scan(S.el), c = here();
           if (!c) return;
-          const p = c.pos, a = Math.max(lineStart(m.text, p), p - n);
+          const p = clampNormal(m, c.pos), a = Math.max(lineStart(m.text, p), p - n);
+          if (p <= a) return;
           setReg(m.text.slice(a, p), false);
           cut(m, a, p);
+          const m2 = scan(S.el);
+          S.wantCol = null;
+          caretTo(m2, clampNormal(m2, a));
         };
-        recordDot(run); run(); break;
+        recordDot(run, false); run(); break;
       }
-      case "D": { const b = lineEnd(t, pos); recordDot(() => runOperator("d", pos, b, false)); runOperator("d", pos, b, false); break; }
-      case "C": { const b = lineEnd(t, pos); recordDot(() => runOperator("c", pos, b, false)); runOperator("c", pos, b, false); break; }
-      case "Y": { const n = takeCount(); runOperator("y", lineStart(t, pos), lineEnd(t, downLine(t, pos, n - 1)), true); break; }
-      case "s": { const n = takeCount(); const b = Math.min(lineEnd(t, pos), pos + n); recordDot(() => runOperator("c", pos, b, false)); runOperator("c", pos, b, false); break; }
-      case "S": { runOperator("c", lineStart(t, pos), lineEnd(t, pos), true); break; }
-      case "p": void doPaste(false, takeCount()); return;
-      case "P": void doPaste(true, takeCount()); return;
+      case "D": {
+        const n = takeCount();
+        const run = () => {
+          const m = scan(S.el), c = here();
+          if (!c) return;
+          const p = clampNormal(m, c.pos);
+          const endP = n > 1 ? downLine(m.text, p, n - 1, 0) : p;
+          runOperator("d", p, lineEnd(m.text, endP), false);
+        };
+        recordDot(run, false); run(); break;
+      }
+      case "C": {
+        const n = takeCount();
+        const run = () => {
+          const m = scan(S.el), c = here();
+          if (!c) return;
+          const p = clampNormal(m, c.pos);
+          const endP = n > 1 ? downLine(m.text, p, n - 1, 0) : p;
+          runOperator("c", p, lineEnd(m.text, endP), false);
+        };
+        recordDot(run, true); run(); break;
+      }
+      case "Y": { const n = takeCount(); runOperator("y", lineStart(t, pos), lineEnd(t, downLine(t, pos, n - 1, 0)), true); break; }
+      case "s": {
+        const n = takeCount();
+        const run = () => {
+          const m = scan(S.el), c = here();
+          if (!c) return;
+          const p = clampNormal(m, c.pos);
+          runOperator("c", p, Math.min(lineEnd(m.text, p), p + n), false);
+        };
+        recordDot(run, true); run(); break;
+      }
+      case "S": {
+        const n = takeCount();
+        const run = () => {
+          const m = scan(S.el), c = here();
+          if (!c) return;
+          const p = clampNormal(m, c.pos);
+          runOperator("c", lineStart(m.text, p), lineEnd(m.text, downLine(m.text, p, n - 1, 0)), true);
+        };
+        recordDot(run, true); run(); break;
+      }
+      case "p": case "P": {
+        const before = k === "P", n = takeCount();
+        recordDot(() => { void doPaste(before, n); }, false);
+        void doPaste(before, n);
+        return;
+      }
       case "r": S.pending = "r"; refresh(); return;
       case "~": {
         const n = takeCount();
@@ -1074,39 +1651,35 @@
           if (!c) return;
           const p = clampNormal(m, c.pos);
           const b = Math.min(lineEnd(m.text, p), p + n);
+          if (b <= p) return;
           const body = m.text.slice(p, b).replace(/[A-Za-z]/g, (ch) => (ch === ch.toLowerCase() ? ch.toUpperCase() : ch.toLowerCase()));
-          if (cut(m, p, b)) insRaw(body);
+          if (cut(m, p, b)) { insRaw(body); syncPM(); }
           const m2 = scan(S.el);
+          S.wantCol = null;
           caretTo(m2, clampNormal(m2, b));
         };
-        recordDot(run); run(); break;
+        recordDot(run, false); run(); break;
       }
       case "J": {
         const n = Math.max(2, takeCount());
-        const run = () => {
-          const c0 = here();
-          if (!c0) return;
-          const p = c0.pos;
-          for (let i = 0; i < n - 1; i++) {
-            const m = scan(S.el);
-            const le = lineEnd(m.text, p);
-            if (le >= m.text.length) break;
-            let e = le + 1;
-            while (e < m.text.length && /[ \t]/.test(m.text[e])) e++;
-            if (cut(m, le, e)) insRaw(" ");
-          }
-          const m2 = scan(S.el);
-          caretTo(m2, clampNormal(m2, p));
-        };
-        recordDot(run); run(); break;
+        const run = () => joinLines(n, true);
+        recordDot(run, false); run(); break;
       }
-      case "u": { const n = takeCount(); for (let i = 0; i < n; i++) undo(); setMode(NORMAL); break; }
+      case "u": { const n = takeCount(); for (let i = 0; i < n; i++) undo(); S.wantCol = null; setMode(NORMAL); break; }
       case "v": { S.anchor = pos; S.vpos = pos; S.mode = VISUAL; paintVisual(); break; }
       case "V": { S.anchor = pos; S.vpos = pos; S.mode = VLINE; paintVisual(); break; }
       case ".": {
         if (S.dot && S.dot.run) {
           S.dot.run();
-          if (S.dot.insert) { insText(S.dot.insert); setMode(NORMAL); }
+          if (S.dot.isInsert) {
+            if (S.dot.insert) insText(S.dot.insert);
+            const m2 = scan(S.el), c2 = here();
+            if (c2) {
+              const step = S.dot.insert ? 1 : 0;
+              caretTo(m2, clampNormal(m2, Math.max(lineStart(m2.text, c2.pos), c2.pos - step)));
+            }
+            setMode(NORMAL);
+          }
         }
         break;
       }
@@ -1118,16 +1691,7 @@
       }
       default: {
         const n = takeCount();
-        let m;
-        if (S.operator === "c" && (k === "w" || k === "W") && !WS.test(t[pos] || "")) {
-          /* vim's own special case: cw behaves like ce, so the space after
-             the word survives the change. */
-          let q = pos;
-          for (let i = 0; i < n; i++) q = wordEnd(t, q, k === "W");
-          m = { to: q, inclusive: true };
-        } else {
-          m = motionFor(k, t, pos, n);
-        }
+        const m = motionFor(k, t, pos, n, false);
         if (m) { applyMotion(m, pos); return; }
         S.count = "";
         refresh();
@@ -2090,6 +2654,11 @@
   function glide(sc, top) {
     const most = Math.max(0, sc.scrollHeight - sc.clientHeight);
     const going = SCROLL.raf && SCROLL.el === sc;
+    if (SCROLL.raf && !going) {
+      cancelAnimationFrame(SCROLL.raf);
+      SCROLL.raf = 0;
+      if (SCROLL.el) SCROLL.el.style.scrollBehavior = SCROLL.was || "";
+    }
     SCROLL.el = sc;
     SCROLL.to = clamp(top, 0, most);
     if (going) return true;
@@ -2168,9 +2737,10 @@
     reset();
     seqCancel();
     const m = scan(el);
-    if (where === "start") caretTo(m, 0);
+    if (where === "start" || where === "lineAbove") caretTo(m, 0);
     else if (where !== "") caretTo(m, m.text.length);
-    if (where === "line") { handleKey("o"); return true; }   /* o opens a line and writes */
+    if (where === "line" && m.text !== "") { handleKey("o"); return true; }
+    if (where === "lineAbove" && m.text !== "") { handleKey("O"); return true; }
     S.mode = INSERT;
     scrollCaretIntoView(m);
     refresh();
@@ -2222,6 +2792,7 @@
     if (k === "I") return intoComposer("start");
     if (k === "A") return intoComposer("end");
     if (k === "o") return intoComposer("line");
+    if (k === "O") return intoComposer("lineAbove");
     if (k === "/") { dispatchChord("/"); return true; }
     return false;
   }
@@ -2575,9 +3146,9 @@
     const row = takesText ? null : listFocused(t);
     /* A pending sequence sees the key before the focused control does, so
        long as nothing is taking text. The list's own keys are sequences -
-       dd, za, gg - and every row is a button, which the NATIVE_KEYS bail
-       below would otherwise cancel them for. */
-    if (SEQ.node && row) {
+       dd, za, gg - and <C-w> may start on a sidebar row or button, which the
+       NATIVE_KEYS bail below would otherwise cancel them for. */
+    if (SEQ.node && !takesText) {
       const r = seqPendingKey(e);
       if (r === "eat") { eat(e); return; }
       if (r === "skip") return;
@@ -2598,10 +3169,16 @@
        terminal they stay the shell's, and <C-w> then a direction is the way
        out, as it is in tmux. */
     if (!SEQ.node && !takesText && paneKey(e)) { eat(e); return; }
-    /* The conversation reads its keys wherever the composer does not have
-       them, which is gred's rule: a control keeps Space and Enter, and the
-       keys it has no use for are the page's. */
-    if (!SEQ.node && !takesText && pageKey(e)) { eat(e); return; }
+    /* <C-w> is the window prefix from anywhere outside text inputs and the
+       terminal, including sidebar rows and focused controls (which have no use
+       for <C-w>). */
+    if (!SEQ.node && !takesText && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && e.key === "w") {
+      eat(e); seqStart("<C-w>", false); return;
+    }
+    /* The conversation reads its keys wherever the composer (or a list row)
+       does not have them, which is gred's rule: a control keeps Space and
+       Enter, and the keys it has no use for are the page's. */
+    if (!SEQ.node && !takesText && !row && pageKey(e)) { eat(e); return; }
     if ((t && t.closest && t.closest(NATIVE_KEYS)) || (f && f.closest && f.closest(NATIVE_KEYS))) {
       if (SEQ.node) { seqCancel(); refresh(); }
       return;
@@ -2612,7 +3189,6 @@
       if (r === "eat") eat(e);
       return;
     }
-    if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && k === "w") { eat(e); seqStart("<C-w>", false); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (SEQ_STARTS.has(k)) { eat(e); seqStart(k, false); }
   }
@@ -2628,7 +3204,7 @@
       onGlobalKey(e);
       return;
     }
-    if (S.el !== el) { S.el = el; S.mode = INSERT; seqCancel(); }
+    if (S.el !== el) { S.el = el; S.mode = INSERT; reset(); seqCancel(); }
 
     const k = e.key;
     const ctrlOnly = e.ctrlKey && !e.altKey && !e.metaKey;
@@ -2642,9 +3218,9 @@
 
     if (k === "Escape" || (ctrlOnly && k === "[")) {
       if (S.mode === INSERT) {
-        if (S.rec && S.dot) S.dot.insert = S.rec.join("");
+        if (S.rec && S.dot && S.dot.isInsert) S.dot.insert = S.rec.join("");
         const m = scan(S.el), c = here();
-        S.mode = NORMAL; S.rec = null;
+        S.mode = NORMAL; S.rec = null; S.wantCol = null;
         if (c) {
           const to = clampNormal(m, Math.max(lineStart(m.text, c.pos), c.pos - 1));
           caretTo(m, to);
@@ -2674,6 +3250,7 @@
       if (S.rec && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (k.length === 1) S.rec.push(k);
         else if (k === "Backspace") S.rec.pop();
+        else if (k === "Enter" && e.shiftKey) S.rec.push("\n");
         else if (k === "Enter") S.rec = null;
       }
       return;                               /* insert mode behaves as T3 intends */
@@ -2682,19 +3259,31 @@
     if (ctrlOnly && (k === "r" || k === "R")) {
       const n = takeCount();
       for (let i = 0; i < n; i++) redo();
+      S.wantCol = null;
       setMode(NORMAL); refresh(); eat(e); return;
     }
     const free = !S.operator && !S.pending;  /* not mid-command: f<Space>, r], di[ stay vim's */
+    if (ctrlOnly && !e.shiftKey && (k === "d" || k === "u") && free) {
+      eat(e); halfPageComposer(k === "d" ? 1 : -1, takeCount()); return;
+    }
     if (ctrlOnly && !e.shiftKey && k === "w" && free) { eat(e); seqStart("<C-w>", true); return; }
     /* The four directions from the composer too, as gred has them in Normal
        and Visual mode: the composer is a pane like any other. */
     if (ctrlOnly && !e.shiftKey && PANE_WORD[k] && free) { eat(e); paneGo(k); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;   /* T3's own keybindings */
-    if (k === "Enter") { setMode(INSERT); return; }   /* let T3 send */
+    if (k === "Enter") {
+      if (S.pending === "r") { eat(e); handleKey("Enter"); return; }
+      reset(); setMode(INSERT); return;   /* let T3 send */
+    }
     if (k === "Tab") return;
 
     if (k.length !== 1) {
-      if (k === "Backspace") { eat(e); handleKey("h"); return; }
+      if (k === "Backspace") {
+        eat(e);
+        if (S.pending) { reset(); refresh(); }
+        else handleKey("h");
+        return;
+      }
       return;                               /* arrows, Home/End, F-keys: native */
     }
 
@@ -2811,10 +3400,13 @@
     /* Land the view where the glide is taking it, at once: a test should not
        have to wait for frames, and headless Chromium serves few of them. */
     scrollNow() {
-      if (SCROLL.raf) { cancelAnimationFrame(SCROLL.raf); SCROLL.raf = 0; }
-      if (SCROLL.el) {
-        SCROLL.el.scrollTop = SCROLL.to;
-        SCROLL.el.style.scrollBehavior = SCROLL.was || "";
+      if (SCROLL.raf) {
+        cancelAnimationFrame(SCROLL.raf);
+        SCROLL.raf = 0;
+        if (SCROLL.el) {
+          SCROLL.el.scrollTop = SCROLL.to;
+          SCROLL.el.style.scrollBehavior = SCROLL.was || "";
+        }
       }
       return SCROLL.el ? SCROLL.el.scrollTop : 0;
     },

@@ -18,7 +18,12 @@
       const br = document.createElement("br");
       r.insertNode(br);
       /* ProseMirror always appends its own filler after a break that ends a
-         block; without it Chromium puts later inserts before the <br>. */
+         block; without it Chromium puts later inserts before the <br>. Note
+         that Range.insertNode on a text node leaves an empty trailing text
+         node sibling, so treat that as end-of-block too. */
+      if (br.nextSibling && br.nextSibling.nodeType === 3 && br.nextSibling.nodeValue === "") {
+        br.nextSibling.remove();
+      }
       if (!br.nextSibling) {
         const f = document.createElement("br");
         f.className = "ProseMirror-trailingBreak";
@@ -1159,6 +1164,328 @@
         pane.remove();
         el.focus();
       }
+    });
+
+    /* ------------------------------------------- audit regression suite ---- */
+
+    /* ProseMirror-fidelity sync: ProseMirror updates view.state.selection on
+       `selectionchange`, NOT synchronously inside setBaseAndExtent, and its
+       Shift+Enter handler splits the paragraph at view.state.selection. */
+    await ta("ProseMirror sync: o and O split at lineEnd/lineStart, not stale PM selection", async () => {
+      let pmRange = null;
+      const onSel = () => {
+        const s = window.getSelection();
+        if (s && s.rangeCount && el.contains(s.anchorNode)) {
+          pmRange = s.getRangeAt(0).cloneRange();
+        }
+      };
+      const onPmEnter = (e) => {
+        if (e.key !== "Enter" || !e.shiftKey || !pmRange) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const r = pmRange.cloneRange();
+        const p = r.startContainer.nodeType === 3 ? r.startContainer.parentElement.closest("p") : r.startContainer.closest("p");
+        if (!p) return;
+        const after = document.createRange();
+        after.setStart(r.startContainer, r.startOffset);
+        after.setEnd(p, p.childNodes.length);
+        const tail = after.extractContents();
+        const nextP = document.createElement("p");
+        if (tail.textContent) nextP.appendChild(tail);
+        else {
+          const br = document.createElement("br");
+          br.className = "ProseMirror-trailingBreak";
+          nextP.appendChild(br);
+        }
+        if (!p.textContent) {
+          p.innerHTML = '<br class="ProseMirror-trailingBreak">';
+        }
+        p.after(nextP);
+        const sel = window.getSelection();
+        const nr = document.createRange();
+        nr.setStart(nextP, 0);
+        nr.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nr);
+        pmRange = nr.cloneRange();
+      };
+      document.addEventListener("selectionchange", onSel);
+      el.addEventListener("keydown", onPmEnter, true);
+      try {
+        setup("hello world", 2);
+        V.feed("o");
+        let d = V.debug();
+        if (d.text !== "hello world\n" || d.pos !== 12 || d.mode !== "INSERT") {
+          return "o mid-line got " + JSON.stringify(d);
+        }
+        setup("hello world", 5);
+        V.feed("O");
+        d = V.debug();
+        if (d.text !== "\nhello world" || d.pos !== 0 || d.mode !== "INSERT") {
+          return "O mid-line got " + JSON.stringify(d);
+        }
+        V.feed("Escape");
+        d = V.debug();
+        if (d.pos !== 0 || d.mode !== "NORMAL") {
+          return "Escape after O on line 1 got " + JSON.stringify(d);
+        }
+        setup("one\ntwo", 1);
+        V.feed("o");
+        d = V.debug();
+        if (d.text !== "one\n\ntwo" || d.pos !== 4 || d.mode !== "INSERT") {
+          return "o on first of two lines got " + JSON.stringify(d);
+        }
+        setup("one\ntwo", 5);
+        V.feed("O");
+        d = V.debug();
+        if (d.text !== "one\n\ntwo" || d.pos !== 4 || d.mode !== "INSERT") {
+          return "O on second of two lines got " + JSON.stringify(d);
+        }
+        setup("one\ntwo", 0);
+        V.feedKeys("2yyp");
+        d = V.debug();
+        if (d.text !== "one\none\ntwo\ntwo") {
+          return "2yyp under PM sync got " + JSON.stringify(d.text);
+        }
+        return "";
+      } finally {
+        document.removeEventListener("selectionchange", onSel);
+        el.removeEventListener("keydown", onPmEnter, true);
+      }
+    });
+
+    await ta("o after <br> HardBreak reports pos on the new line", async () => {
+      setup("abc", 1);
+      V.feed("o");
+      const d = V.debug();
+      return d.text === "abc\n" && d.pos === 4 && d.mode === "INSERT"
+        ? "" : "got " + JSON.stringify(d);
+    });
+
+    await ta("o and O from conversation handle empty and non-empty composer", async () => {
+      setup("", 0);
+      V.feed("Escape");
+      V.feed("o");
+      let d = V.debug();
+      if (d.text !== "" || d.mode !== "INSERT") return "o on empty composer got " + JSON.stringify(d);
+      setup("abc", 0);
+      V.feed("Escape");
+      V.feed("o");
+      d = V.debug();
+      if (d.text !== "abc\n" || d.pos !== 4 || d.mode !== "INSERT") return "o on non-empty got " + JSON.stringify(d);
+      setup("abc", 0);
+      V.feed("Escape");
+      V.feed("O");
+      d = V.debug();
+      return d.text === "\nabc" && d.pos === 0 && d.mode === "INSERT"
+        ? "" : "O from conversation got " + JSON.stringify(d);
+    });
+
+    await ta("line 1 empty: 0, ^, h, O stay on line 1", async () => {
+      setup("\nabc", 0);
+      for (const k of ["0", "^", "h"]) {
+        V.feed(k);
+        if (V.debug().pos !== 0) return k + " jumped to " + V.debug().pos;
+      }
+      V.feed("O");
+      const d = V.debug();
+      return d.text === "\n\nabc" && d.pos === 0 ? "" : "O on empty line 1 got " + JSON.stringify(d);
+    });
+
+    await ta("dot repeat (.) re-evaluates relative to current cursor and survives y", async () => {
+      setup("one\ntwo\nthree\nfour", 0);
+      V.feedKeys("ddj.");
+      if (V.debug().text !== "two\nfour") return "dd j . got " + JSON.stringify(V.debug().text);
+
+      setup("foo bar baz", 0);
+      V.feedKeys("dw.");
+      if (V.debug().text !== "baz") return "dw . got " + JSON.stringify(V.debug().text);
+
+      setup("one two three", 0);
+      V.feedKeys("ciw");
+      V.feed("X");
+      document.execCommand("insertText", false, "X");
+      V.feed("Escape");
+      V.feed("w");
+      V.feed(".");
+      if (V.debug().text !== "X X three" || V.debug().mode !== "NORMAL") {
+        return "ciw X . got " + JSON.stringify(V.debug());
+      }
+
+      setup("one two three", 0);
+      V.feedKeys("cw");
+      V.feed("Escape");
+      V.feed("w");
+      V.feed(".");
+      const d = V.debug();
+      if (d.mode !== "NORMAL" || d.text !== "  three") return "empty cw . got " + JSON.stringify(d);
+
+      setup("first", 0);
+      V.feed("o");
+      V.feed("h"); document.execCommand("insertText", false, "h");
+      V.feed("i"); document.execCommand("insertText", false, "i");
+      V.feed("Escape");
+      V.feed(".");
+      if (V.debug().text !== "first\nhi\nhi" || V.debug().mode !== "NORMAL") {
+        return "o hi Esc . got " + JSON.stringify(V.debug());
+      }
+
+      setup("a\nb\nc", 0);
+      V.feedKeys("ddyy.");
+      return V.debug().text === "c" ? "" : "yy clobbered dot: " + JSON.stringify(V.debug().text);
+    });
+
+    await ta("cw on 1-char word or end of word does not eat next word", async () => {
+      setup("a b", 0);
+      V.feedKeys("cw");
+      if (V.debug().text !== " b" || V.debug().mode !== "INSERT") return "cw on 1-char word got " + JSON.stringify(V.debug());
+      setup("hello world", 4);
+      V.feedKeys("cw");
+      return V.debug().text === "hell world" && V.debug().mode === "INSERT"
+        ? "" : "cw on end of word got " + JSON.stringify(V.debug());
+    });
+
+    await ta("dw and daw on last word of line do not cross newline", async () => {
+      setup("one two\nthree", 4);
+      V.feedKeys("dw");
+      if (V.debug().text !== "one \nthree") return "dw crossed newline: " + JSON.stringify(V.debug().text);
+      setup("one two\nthree", 4);
+      V.feedKeys("daw");
+      return V.debug().text === "one\nthree" ? "" : "daw crossed newline: " + JSON.stringify(V.debug().text);
+    });
+
+    await ta("ge, g_, w/b on empty lines, and backward d%", async () => {
+      setup("abc def", 5);
+      V.feedSeq("ge");
+      if (V.debug().pos !== 2) return "ge pos " + V.debug().pos + " want 2";
+      setup("abc   ", 0);
+      V.feedSeq("g_");
+      if (V.debug().pos !== 2) return "g_ pos " + V.debug().pos + " want 2";
+      setup("a\n\nb", 0);
+      V.feed("w");
+      if (V.debug().pos !== 2) return "w skipped empty line: " + V.debug().pos;
+      V.feed("w");
+      if (V.debug().pos !== 3) return "second w pos " + V.debug().pos;
+      V.feed("b");
+      if (V.debug().pos !== 2) return "b skipped empty line: " + V.debug().pos;
+      setup("a(bc)d", 4);
+      V.feedKeys("d%");
+      return V.debug().text === "ad" ? "" : "backward d% got " + JSON.stringify(V.debug().text);
+    });
+
+    await ta("operator-pending rejects invalid keys and supports guu/gUU/g~~", async () => {
+      setup("hello world", 0);
+      V.feedKeys("do");
+      let d = V.debug();
+      if (d.text !== "hello world" || d.mode !== "NORMAL" || d.operator !== null) {
+        return "do leaked normal o: " + JSON.stringify(d);
+      }
+      V.feedKeys("dQ");
+      d = V.debug();
+      if (d.operator !== null) return "dQ left operator stuck: " + d.operator;
+      setup("one\ntwo", 4);
+      V.feedKeys("dj");
+      if (V.debug().text !== "one\ntwo") return "dj on last line deleted: " + JSON.stringify(V.debug().text);
+      setup("one\ntwo", 0);
+      V.feedKeys("dk");
+      if (V.debug().text !== "one\ntwo") return "dk on first line deleted: " + JSON.stringify(V.debug().text);
+      setup("hello", 0);
+      V.feedSeq("gUU");
+      if (V.debug().text !== "HELLO") return "gUU got " + JSON.stringify(V.debug().text);
+      V.feedSeq("guu");
+      return V.debug().text === "hello" ? "" : "guu got " + JSON.stringify(V.debug().text);
+    });
+
+    await ta("f/F/t/T/; fixes: adjacent dt, and F/T at pos 0", async () => {
+      setup("a,b,c", 0);
+      V.feedKeys("dt,");
+      if (V.debug().text !== ",b,c") return "dt, skipped adjacent comma: " + JSON.stringify(V.debug().text);
+      setup("a,b,c", 0);
+      V.feedKeys("t,");
+      if (V.debug().pos !== 0) return "t, moved to " + V.debug().pos;
+      V.feed(";");
+      if (V.debug().pos !== 2) return "; after t, pos " + V.debug().pos + " want 2";
+      setup("abc", 0);
+      V.feedKeys("Ta");
+      return V.debug().pos === 0 ? "" : "Ta at pos 0 moved to " + V.debug().pos;
+    });
+
+    await ta("visual p/P, v$d multiline, ~, u, U, and text objects ip/i</forward ci(", async () => {
+      setup("hello world", 0);
+      V.feedKeys("yiwwviwp");
+      if (V.debug().text !== "hello hello" || V.debug().reg.text !== "world") {
+        return "visual p got " + JSON.stringify(V.debug());
+      }
+      setup("abc\ndef", 0);
+      V.feedKeys("v$d");
+      if (V.debug().text !== "\ndef") return "v$d ate newline: " + JSON.stringify(V.debug().text);
+      setup("hello", 0);
+      V.feedKeys("vlU");
+      if (V.debug().text !== "HEllo") return "visual U got " + JSON.stringify(V.debug().text);
+      setup("one\ntwo\n\nthree", 0);
+      V.feedKeys("dip");
+      if (V.debug().text !== "\nthree") return "dip got " + JSON.stringify(V.debug().text);
+      setup("foo(bar)", 0);
+      V.feedKeys("ci(");
+      if (V.debug().text !== "foo()" || V.debug().pos !== 4) return "forward ci( got " + JSON.stringify(V.debug());
+      setup("a<bc>d", 2);
+      V.feedKeys("di<");
+      return V.debug().text === "a<>d" ? "" : "di< got " + JSON.stringify(V.debug().text);
+    });
+
+    await ta("a on empty line, 2p linewise, sticky column, r on empty line, J/gJ", async () => {
+      setup("one\n\ntwo", 4);
+      V.feed("a");
+      if (V.debug().pos !== 4 || V.debug().mode !== "INSERT") return "a on empty line jumped: " + JSON.stringify(V.debug());
+      setup("one", 0);
+      V.feedKeys("yy2p");
+      if (V.debug().text !== "one\none\none") return "2p linewise got " + JSON.stringify(V.debug().text);
+      setup("abcdef\n\nabcdef", 4);
+      V.feedKeys("jj");
+      if (V.debug().pos !== 12) return "sticky col across blank line got pos " + V.debug().pos + " want 12";
+      setup("one\n\ntwo", 4);
+      V.feedKeys("rx");
+      if (V.debug().pos !== 4 || V.debug().text !== "one\n\ntwo") return "r on empty line broke: " + JSON.stringify(V.debug());
+      setup("one \ntwo", 0);
+      V.feed("J");
+      if (V.debug().text !== "one two") return "J doubled space: " + JSON.stringify(V.debug().text);
+      setup("one\ntwo", 0);
+      V.feedSeq("gJ");
+      return V.debug().text === "onetwo" ? "" : "gJ got " + JSON.stringify(V.debug().text);
+    });
+
+    await ta("<C-w>l works from a focused sidebar row", async () => {
+      const sb = area("sidebar");
+      const row = document.createElement("div");
+      row.setAttribute("role", "button");
+      row.tabIndex = 0;
+      row.dataset.sidebarRow = "test-cw";
+      sb.appendChild(row);
+      const off = ring();
+      try {
+        setup("abc", 0);
+        el.blur();
+        row.focus();
+        V.feedSeq("<C-w>l");
+        return inArea("conversation")();
+      } finally {
+        off();
+        row.remove();
+        el.focus();
+      }
+    });
+
+    await ta("scan skips contenteditable=false headers and handles taskItem lists", async () => {
+      el.innerHTML = '<div class="chat-markdown-codeblock"><div class="chat-markdown-codeblock-header" contenteditable="false"><span>ts</span><button>Copy</button></div><pre><code>let x = 1;</code></pre></div>';
+      el.focus();
+      V.attach(el);
+      V.setCaret(0);
+      if (V.debug().text !== "let x = 1;") return "codeblock scan included header: " + JSON.stringify(V.debug().text);
+      el.innerHTML = '<ul><li><label><input type="checkbox"></label><div><p>task one</p></div></li><li><label><input type="checkbox"></label><div><p>task two</p></div></li></ul>';
+      el.focus();
+      V.attach(el);
+      V.setCaret(0);
+      return V.debug().text === "task one\ntask two" ? "" : "taskItem scan got " + JSON.stringify(V.debug().text);
     });
 
     out.textContent = lines.join("\n") + "\n\nPASS " + pass + "  FAIL " + fail + "\n";

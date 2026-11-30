@@ -177,6 +177,27 @@
   t("a key the table has no use for passes", "z",
     () => (doc().scrollTop === 0 && V.state.pending === "" ? "" : "z was taken"));
 
+  /* ------------------------------------------------- audit regressions -- */
+  t("count is cleared by non-counted commands like $ and G", "3$j",
+    () => near(V.scrollNow(), V.step));
+  t("shadow DOM input keeps its keys and blurs on Escape", [], () => {
+    const host = document.createElement("div");
+    const root = host.attachShadow({ mode: "open" });
+    const inp = document.createElement("input");
+    root.appendChild(inp);
+    document.body.appendChild(host);
+    try {
+      inp.focus({ preventScroll: true });
+      const before = doc().scrollTop;
+      V.feed("j");
+      if (V.scrollNow() !== before) return "j scrolled with shadow input focused";
+      V.feed("Escape");
+      return root.activeElement === inp ? "Escape did not blur shadow input" : "";
+    } finally {
+      host.remove();
+    }
+  });
+
   out.textContent = lines.join("\n") + "\n\nPASS " + pass + "  FAIL " + fail + "\n";
   document.title = fail === 0 ? "ALLPASS" : "FAILURES:" + fail;
 })();
