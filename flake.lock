@@ -239,11 +239,11 @@
         "nixpkgs-matrixserv": "nixpkgs-matrixserv"
       },
       "locked": {
-        "lastModified": 1796026268,
-        "narHash": "sha256-8IbEyfUbcaIzZEhxriyecHJt77sR4e8pK9+RIWww1/0=",
+        "lastModified": 1796026764,
+        "narHash": "sha256-DTGBjnTZ+1IYz3rJnUAoLYe33XWbD8pxcdojqnMnRso=",
         "ref": "refs/heads/master",
-        "rev": "a7100156c0dcd89a70692bc940df744760e731c3",
-        "revCount": 3928,
+        "rev": "71ccc30a67a0361a542816316599d220d3de7d6c",
+        "revCount": 3929,
         "type": "git",
         "url": "ssh://git@github.com/GraphideHQ/graphide-tools"
       },
