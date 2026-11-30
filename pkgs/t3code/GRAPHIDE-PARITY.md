@@ -243,7 +243,7 @@ command in it. Listed so nobody spends a second afternoon looking.
 | `<leader>sm sk sa sr ss s.` | marks, keymaps, transcripts, resume, pickers, recent | filePicker, projectSearch, commandPalette, chat.find only |
 | `<leader>ds` `<leader>ws` | symbols here, symbols everywhere | none |
 | `<leader>rn` `<leader>cf` | rename, format | none |
-| `<leader>ar af ab aR ad aL` | restart, fork, bump, resume-limited, definition, launcher | none. `thread.fork` exists as an RPC but is not bindable |
+| `<leader>af ab aR ad aL` | fork, bump, resume-limited, definition, launcher | none. `thread.fork` exists as an RPC but is not bindable |
 | `<leader>tc tn tp tm tb` | chrome, engine, perf, motion, blame toggles | none |
 | `<C-w>=` `<C-w>x` `<C-w>HJKL` `<C-w>> < + -` | equalize, exchange, move, resize | none: T3's panes are dragged, and no command moves or sizes one |
 | the list's `n y A e V / f N . ! L x gd gb` | answering, selecting, filtering, marking a row | none; each says so on the message line |

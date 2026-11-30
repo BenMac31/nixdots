@@ -255,6 +255,15 @@
   for (const [seq, key] of CONTRACT) {
     ts("global " + seq + " sends " + key, global(), [seq], oneChord(key));
   }
+  let refreshRequests = 0;
+  ts("<leader>ar refreshes the current agent and keeps the draft", () => {
+    setup("keep this draft", 3);
+    window.addEventListener("t3code:refresh-agent", event => {
+      event.preventDefault();
+      refreshRequests++;
+    }, { once: true });
+  }, ["<leader>ar"], none(g => want("text", "keep this draft")(g)
+    || (refreshRequests === 1 ? "" : `refresh requests ${refreshRequests}`)));
   ts("visual <leader>an sends n, stays visual", composer("hello", 0), ["v", "l", "<leader>an"],
      (g, s) => oneChord("n")(g, s) || want("mode", "VISUAL")(g));
   ts("<C-w><C-s> is <C-w>s", composer("abc", 0), [["w", { ctrl: true }], ["s", { ctrl: true }]], oneChord("s"));
@@ -813,7 +822,7 @@
     const h = V.showHintNow();
     const n = h && h.items.find((x) => x.key === "n"), r = h && h.items.find((x) => x.key === "r");
     if (!n || n.desc !== "new agent" || n.none) return "n item " + JSON.stringify(n);
-    if (!r || !r.none) return "r item " + JSON.stringify(r);
+    if (!r || r.desc !== "refresh agent" || r.none) return "r item " + JSON.stringify(r);
     return h.title === "<leader>a" ? "" : "title " + h.title;
   });
 

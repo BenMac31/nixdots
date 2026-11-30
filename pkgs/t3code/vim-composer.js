@@ -1760,7 +1760,7 @@
     ["<leader>ad", null, "the agent definition the new agent starts as"],
     ["<leader>aL", null, "the launch script the new agent runs through"],
     ["<leader>ay", "y", "Skip permissions on or off for the new agent"],
-    ["<leader>ar", null, "restart"],
+    ["<leader>ar", "@agent.refresh", "refresh agent"],
     ["<leader>af", null, "fork the conversation"],
     ["<leader>aw", "w", "its worktree"],
     ["<leader>al", "l", "land its work"],
@@ -2277,6 +2277,11 @@
   /* The keys the app tree calls by name. A row of SEQ_ROWS whose second
      field starts with @ runs one of these instead of dispatching a chord. */
   const SEQ_ACTS = {
+    "agent.refresh": () => {
+      if (window.dispatchEvent(new Event("t3code:refresh-agent", { cancelable: true }))) {
+        seqFlash("Refresh agent is unavailable");
+      }
+    },
     "pane.left": () => paneGo("h"),
     "pane.down": () => paneGo("j"),
     "pane.up": () => paneGo("k"),

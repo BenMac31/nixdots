@@ -47,7 +47,7 @@ composer's Normal and Visual modes and, with nothing editable focused,
 anywhere in the app. Inputs, the terminal, menus, listboxes and dialogs keep
 their own keys.
 
-A completed sequence is dispatched as one synthetic `Ctrl+Alt+Shift+<key>`
+Most completed sequences dispatch one synthetic `Ctrl+Alt+Shift+<key>`
 keydown at `window`, which `~/.t3/userdata/keybindings.json` binds to the T3
 command. At `window`, T3's `editableFocus` reads false. The key table is
 `SEQ_ROWS` in `vim-composer.js`; a row with no T3 counterpart is still
@@ -149,6 +149,12 @@ The rest of gred's conversation keys are surfaces T3 has not: the folds that
 `<C-c>` is left to the platform; gred's Vim keys interrupt the turn with it,
 but here that would take copying a selection out of the chat, and
 `<leader>ak` stops the agent.
+
+`<leader>ar` (`Space a r`) refreshes the open agent. Right-click a thread and
+choose **Refresh agent** to refresh that thread from the sidebar. The action
+force-stops an active turn and prepares the next message to start a fresh
+provider session. The thread history, draft, and worktree stay available.
+Include a short handoff when you send the next message so the agent can resume.
 
 ## The agents' list
 

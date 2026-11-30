@@ -151,6 +151,9 @@ in
           without a rebuild via localStorage['t3code:sidebar-idle-only'] = 'off'.
         '';
       };
+      refreshAgent = lib.mkEnableOption "Refresh agent in the thread menu and Vim’s Space a r" // {
+        default = true;
+      };
       localAcpIcons = lib.mkOption {
         type = lib.types.bool;
         default = true;
@@ -197,7 +200,9 @@ in
   config = lib.mkIf cfg.enable (lib.mkMerge [
     {
       home.packages = [
-        (pkgs.callPackage ../../../../pkgs/t3code { inherit (cfg) vimComposer fifoSidebar idleOnlySidebar localAcpIcons; })
+        (pkgs.callPackage ../../../../pkgs/t3code {
+          inherit (cfg) vimComposer fifoSidebar idleOnlySidebar refreshAgent localAcpIcons;
+        })
       ];
       xdg.mimeApps.defaultApplications = {
         "x-scheme-handler/t3code" = "t3code.desktop";
