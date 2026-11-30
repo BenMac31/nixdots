@@ -28,6 +28,9 @@
 # (including inline `data:image/svg+xml` / `data:image/png` URIs) rendered in
 # full color without being restricted to the upstream registry CDN.
 , localAcpIcons ? true
+
+# Remove this backport when the packaged T3 release isolates Antigravity sessions.
+, antigravityIsolation ? true
 }:
 
 stdenv.mkDerivation rec {
@@ -92,7 +95,7 @@ stdenv.mkDerivation rec {
   # native modules that have to stay real files. inject-vim.py,
   # patch-fifo-sidebar.py, and patch-idle-only-sidebar.py rewrite only their
   # target entries in place and leave the rest byte-identical.
-  postInstall = lib.optionalString (vimComposer || fifoSidebar || idleOnlySidebar || refreshAgent || localAcpIcons) ''
+  postInstall = lib.optionalString (vimComposer || fifoSidebar || idleOnlySidebar || refreshAgent || localAcpIcons || antigravityIsolation) ''
     chmod u+w $out/lib/t3code/resources/app.asar
     ${lib.optionalString vimComposer ''
       ${python3.interpreter} ${./inject-vim.py} \
@@ -116,6 +119,11 @@ stdenv.mkDerivation rec {
       ${python3.interpreter} ${./patch-local-acp-icons.py} \
         $out/lib/t3code/resources/app.asar
     ''}
+    ${lib.optionalString antigravityIsolation ''
+      ${python3.interpreter} ${./patch-antigravity-isolation.py} \
+        $out/lib/t3code/resources/app.asar \
+        ${./antigravity-slots.mjs} ${./inject-vim.py}
+    ''}
     chmod a-w $out/lib/t3code/resources/app.asar
   '';
 
@@ -133,7 +141,7 @@ stdenv.mkDerivation rec {
       --add-flags $out/lib/t3code/resources/app.asar/apps/server/dist/bin.mjs
   '';
 
-  passthru = { inherit vimComposer fifoSidebar idleOnlySidebar refreshAgent localAcpIcons; };
+  passthru = { inherit vimComposer fifoSidebar idleOnlySidebar refreshAgent localAcpIcons antigravityIsolation; };
 
   meta = {
     description = "Desktop app for coding agents"
