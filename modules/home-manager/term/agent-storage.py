@@ -218,6 +218,68 @@ def command(args):
         return result
 
 
+def same_directory(first, second):
+    try:
+        a, b = os.stat(first), os.stat(second)
+    except OSError:
+        return False
+    return stat.S_ISDIR(a.st_mode) and stat.S_ISDIR(b.st_mode) and (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+
+
+def translate_tmp_path(value, mappings, allow_missing=False):
+    if not value.startswith("/"):
+        return value
+    normalized = os.path.normpath(value)
+    trailing = "/" if value.endswith("/") and normalized != "/" else ""
+    for mount, target in mappings:
+        if normalized == mount:
+            return target + trailing
+        if normalized.startswith(mount + "/"):
+            if os.path.lexists(normalized):
+                return target + normalized[len(mount):] + trailing
+            if allow_missing and not any(ch.isspace() for ch in value):
+                parent = os.path.dirname(normalized)
+                if parent and os.path.isdir(parent):
+                    return target + normalized[len(mount):] + trailing
+    return value
+
+
+def translate_shadowed_tmp(argv, cwd, bulk, output):
+    """Map caller /tmp and /var/tmp paths to bulk before bwrap shadows them with output/tmp."""
+    mappings = []
+    for mount, target in (("/tmp", str(bulk / "tmp")), ("/var/tmp", str(bulk / "var-tmp"))):
+        if same_directory(mount, target) and not same_directory(mount, output / "tmp"):
+            mappings.append((mount, target))
+    if not mappings:
+        return argv, None
+    translated = []
+    prev_is_flag = False
+    for index, arg in enumerate(argv):
+        if index == 0:
+            translated.append(translate_tmp_path(arg, mappings))
+            continue
+        if arg.startswith("-") and "=" in arg:
+            flag, value = arg.split("=", 1)
+            translated.append(f"{flag}={translate_tmp_path(value, mappings, allow_missing=True)}")
+            prev_is_flag = False
+            continue
+        if arg.startswith("-"):
+            translated.append(arg)
+            prev_is_flag = arg != "--"
+            continue
+        # Only translate missing paths after a flag or inside an existing subdir,
+        # so free-form prompts mentioning /tmp/... stay unchanged.
+        normalized = os.path.normpath(arg) if arg.startswith("/") else ""
+        in_subdir = any(
+            normalized.startswith(mount + "/") and os.path.dirname(normalized) != mount
+            for mount, _ in mappings
+        )
+        translated.append(translate_tmp_path(arg, mappings, allow_missing=prev_is_flag or in_subdir))
+        prev_is_flag = False
+    new_cwd = translate_tmp_path(cwd, mappings)
+    return translated, (new_cwd if new_cwd != cwd else None)
+
+
 def session(args):
     ready(args.bulk, args.output)
     argv = args.argv[1:] if args.argv and args.argv[0] == "--" else args.argv
@@ -226,12 +288,19 @@ def session(args):
     env = dict(os.environ, TMPDIR=str(args.output / "tmp"), AGENT_STORAGE_SESSION="1",
                XDG_CACHE_HOME=str(args.bulk / "home/.cache"))
     env.pop("AGENT_STORAGE_COMMAND", None)
-    argv = [args.bwrap, "--bind", "/", "/", "--dev-bind", "/dev", "/dev",
-            "--bind", str(args.output / "tmp"), "/tmp",
-            "--bind", str(args.output / "tmp"), "/var/tmp",
-            "--bind", str(args.bulk / "home/.cache"), str(Path.home() / ".cache"),
-            "--ro-bind", str(args.bulk / ".output-reserve"), str(args.bulk / ".output-reserve"),
-            "--", *argv]
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        cwd = ""
+    argv, chdir = translate_shadowed_tmp(argv, cwd, args.bulk, args.output)
+    bwrap = [args.bwrap, "--bind", "/", "/", "--dev-bind", "/dev", "/dev",
+             "--bind", str(args.output / "tmp"), "/tmp",
+             "--bind", str(args.output / "tmp"), "/var/tmp",
+             "--bind", str(args.bulk / "home/.cache"), str(Path.home() / ".cache"),
+             "--ro-bind", str(args.bulk / ".output-reserve"), str(args.bulk / ".output-reserve")]
+    if chdir is not None:
+        bwrap += ["--chdir", chdir]
+    argv = [*bwrap, "--", *argv]
     os.execvpe(argv[0], argv, env)
 
 

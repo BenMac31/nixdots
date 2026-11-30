@@ -91,6 +91,78 @@ class Admission(unittest.TestCase):
         self.assertIn(["--bind", "/output/tmp", "/tmp"],
                       [execute.call_args.args[1][i:i + 3] for i in range(len(execute.call_args.args[1]) - 2)])
 
+    def test_session_translates_shadowed_tmp_paths_and_leaves_prompts_intact(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            bulk, output = root / "bulk", root / "output"
+            tmp_dir = bulk / "tmp"
+            var_tmp = bulk / "var-tmp"
+            (output / "tmp").mkdir(parents=True)
+            schema_dir = tmp_dir / "t3code-codex-schema-1"
+            schema_dir.mkdir(parents=True)
+            schema = schema_dir / "schema"
+            schema.write_text("{}")
+            var_tmp.mkdir(parents=True)
+            var_file = var_tmp / "payload.txt"
+            var_file.write_text("hi")
+
+            def fake_same(first, second):
+                pairs = {("/tmp", str(tmp_dir)), ("/var/tmp", str(var_tmp))}
+                return (str(first), str(second)) in pairs
+
+            def fake_lexists(path):
+                return path in (
+                    "/tmp/t3code-codex-schema-1",
+                    "/tmp/t3code-codex-schema-1/schema",
+                    "/var/tmp/payload.txt",
+                )
+
+            def fake_isdir(path):
+                return path in ("/tmp", "/var/tmp", "/tmp/t3code-codex-schema-1")
+
+            argv = [
+                "graphide-codex", "exec",
+                "--output-schema", "/tmp/t3code-codex-schema-1/schema",
+                "--output-last-message", "/tmp/new-out.json",
+                "--image=/var/tmp/payload.txt",
+                "--ephemeral",
+                "/tmp/foo is broken, please fix it",
+                "/tmp/../etc/passwd",
+                "/tmp/t3code-codex-schema-1/next-output",
+                "-",
+            ]
+            with patch.object(storage, "same_directory", side_effect=fake_same), \
+                    patch.object(storage.os.path, "lexists", side_effect=fake_lexists), \
+                    patch.object(storage.os.path, "isdir", side_effect=fake_isdir):
+                translated, chdir = storage.translate_shadowed_tmp(
+                    argv, "/tmp/t3code-codex-schema-1", bulk, output)
+            self.assertEqual(translated, [
+                "graphide-codex", "exec",
+                "--output-schema", f"{tmp_dir}/t3code-codex-schema-1/schema",
+                "--output-last-message", f"{tmp_dir}/new-out.json",
+                f"--image={var_tmp}/payload.txt",
+                "--ephemeral",
+                "/tmp/foo is broken, please fix it",
+                "/tmp/../etc/passwd",
+                f"{tmp_dir}/t3code-codex-schema-1/next-output",
+                "-",
+            ])
+            self.assertEqual(chdir, f"{tmp_dir}/t3code-codex-schema-1")
+
+    def test_nested_session_does_not_rewrite_output_tmp_paths(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            bulk, output = root / "bulk", root / "output"
+            (bulk / "tmp").mkdir(parents=True)
+            (output / "tmp").mkdir(parents=True)
+            argv = ["codex", "--output-schema", "/tmp/schema.json"]
+            # Inside an existing session, /tmp matches output/tmp rather than bulk/tmp.
+            with patch.object(storage, "same_directory",
+                              side_effect=lambda a, b: str(a) == "/tmp" and str(b) == str(output / "tmp")):
+                translated, chdir = storage.translate_shadowed_tmp(argv, "/tmp", bulk, output)
+            self.assertEqual(translated, argv)
+            self.assertIsNone(chdir)
+
     def test_full_bulk_rejects_new_builds_but_permits_recovery(self):
         self.assertFalse(storage.admitted(["zsh", "-c", "cargo build"], 0, 8))
         self.assertTrue(storage.admitted(["zsh", "-c", "rm cache.tar"], 0, 8))
@@ -200,6 +272,50 @@ class DeviceAccess(unittest.TestCase):
                                             capture_output=True, text=True, timeout=15)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stdout.strip(), "devices work")
+
+    def test_session_reads_and_writes_caller_tmp_files_across_namespace_shadow(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            bulk, output = root / "bulk", root / "output"
+            for path in (bulk / "tmp", bulk / "var-tmp", bulk / "home/.cache", output / "tmp"):
+                path.mkdir(parents=True, exist_ok=True)
+            (bulk / ".output-reserve").touch()
+            child = (
+                "import os, sys; from pathlib import Path; "
+                "schema = Path(sys.argv[1]); out = Path(sys.argv[2]); "
+                "assert schema.read_text() == '{\"type\":\"object\"}'; "
+                "out.write_text('generated title'); "
+                "Path('/tmp/session-only').write_text('ok'); "
+                "assert Path(os.environ['TMPDIR'], 'session-only').read_text() == 'ok'; "
+                "assert Path('schema.json').read_text() == '{\"type\":\"object\"}'; "
+                "print('session handoff ok')"
+            )
+            harness = (
+                "import importlib.util, os, subprocess, sys; from pathlib import Path; from types import SimpleNamespace; "
+                f"s=importlib.util.spec_from_file_location('s',{str(ROOT / 'modules/home-manager/term/agent-storage.py')!r}); "
+                "m=importlib.util.module_from_spec(s); s.loader.exec_module(m); m.ready=lambda *_: None; "
+                "d = Path('/tmp/t3code-codex-schema-test'); d.mkdir(); "
+                "(d / 'schema.json').write_text('{\"type\":\"object\"}'); "
+                "(d / 'output.txt').write_text(''); "
+                "os.chdir(d); "
+                f"a = SimpleNamespace(bulk=Path({str(bulk)!r}), output=Path({str(output)!r}), bwrap={BWRAP!r}, "
+                f"argv=['--', sys.executable, '-c', {child!r}, '/tmp/t3code-codex-schema-test/schema.json', '/tmp/t3code-codex-schema-test/output.txt']); "
+                "pid = os.fork()\n"
+                "if pid == 0:\n    m.session(a)\n"
+                "_, status = os.waitpid(pid, 0)\n"
+                "assert os.waitstatus_to_exitcode(status) == 0; "
+                "assert (d / 'output.txt').read_text() == 'generated title'; "
+                "assert not Path('/tmp/session-only').exists(); "
+                f"assert Path({str(output / 'tmp' / 'session-only')!r}).read_text() == 'ok'"
+            )
+            result = subprocess.run(
+                [BWRAP, "--bind", "/", "/", "--dev-bind", "/dev", "/dev",
+                 "--bind", str(bulk / "tmp"), "/tmp",
+                 "--bind", str(bulk / "var-tmp"), "/var/tmp",
+                 "--", sys.executable, "-c", harness],
+                capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "session handoff ok")
 
 
 class OutputLimits(unittest.TestCase):
