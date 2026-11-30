@@ -2,9 +2,10 @@
 # (which follows programs.graphide-shell.palette and .scheme: basalt / sandstone).
 #
 # Both grounds are emitted into one theme (active ground in `colors`, opposite
-# ground in `variants.<other>`) so switching scheme in Nix or toggling dark /
-# light in T3 stays on Graphide's basalt and sandstone palettes.
-{ graphideTheme }:
+# ground in `variants.<other>`), and every tinted surface is blended from the
+# palette rather than hardcoded, so any palette or scheme change propagates
+# automatically.
+{ lib, graphideTheme }:
 let
   inherit (graphideTheme) dark fonts schemes;
   basalt = schemes.basalt;
@@ -12,7 +13,34 @@ let
   active = if dark then basalt else sandstone;
   opposite = if dark then sandstone else basalt;
 
-  rolesFor = p: isDark: {
+  hexDigits = {
+    "0" = 0; "1" = 1; "2" = 2; "3" = 3; "4" = 4; "5" = 5; "6" = 6; "7" = 7;
+    "8" = 8; "9" = 9; "a" = 10; "b" = 11; "c" = 12; "d" = 13; "e" = 14; "f" = 15;
+  };
+  hexChars = [ "0" "1" "2" "3" "4" "5" "6" "7" "8" "9" "a" "b" "c" "d" "e" "f" ];
+  parseByte = s: off:
+    let
+      hi = hexDigits.${builtins.substring off 1 s};
+      lo = hexDigits.${builtins.substring (off + 1) 1 s};
+    in hi * 16 + lo;
+  formatByte = n:
+    let
+      clamped = if n < 0 then 0 else if n > 255 then 255 else n;
+    in (builtins.elemAt hexChars (clamped / 16))
+       + (builtins.elemAt hexChars (clamped - (clamped / 16) * 16));
+  # Linear sRGB channel blend: mix pct% of fg into bg -> "#rrggbb".
+  mixHex = bgHex: fgHex: pct:
+    let
+      bg = lib.toLower (lib.removePrefix "#" bgHex);
+      fg = lib.toLower (lib.removePrefix "#" fgHex);
+      chan = off:
+        let
+          b = parseByte bg off;
+          f = parseByte fg off;
+        in formatByte ((b * (100 - pct) + f * pct + 50) / 100);
+    in "#${chan 0}${chan 2}${chan 4}";
+
+  rolesFor = p: {
     canvas = p.page;
     chrome = p.page;
     toolbar = p.page;
@@ -43,11 +71,11 @@ let
     errorSurface = p.deleteBg;
     warning = p.warning;
     warningForeground = p.onAccent;
-    warningSurface = if isDark then "#2e281d" else "#dfd6c0";
+    warningSurface = mixHex p.page p.warning 14;
     update = p.good;
     updateForeground = p.onAccent;
     updateSurface = p.changeBg;
-    accentSurface = if isDark then "#1d2725" else "#d6dfd9";
+    accentSurface = mixHex p.page p.accent 12;
     accentSurfaceForeground = p.link;
     messageSurface = p.sunken;
     messageForeground = p.text;
@@ -71,7 +99,7 @@ let
     terminalBackground = p.sunken;
     terminalForeground = p.text;
     terminalCursor = p.accent;
-    terminalSelection = if isDark then "#253330" else "#c8d7d2";
+    terminalSelection = mixHex p.sunken p.accent 24;
     terminalScrollbar = p.rule;
     terminalScrollbarHover = p.grey;
   };
@@ -149,7 +177,7 @@ let
       --gr-accent-soft: ${basalt.link};
       --gr-on-accent: ${basalt.onAccent};
       --gr-add-bg: ${basalt.addBg};
-      --gr-selected: rgba(82, 148, 137, 0.30);
+      --gr-selected: color-mix(in srgb, var(--gr-accent) 30%, transparent);
     }
 
     :root:not(.dark) {
@@ -167,7 +195,7 @@ let
       --gr-accent-soft: ${sandstone.link};
       --gr-on-accent: ${sandstone.onAccent};
       --gr-add-bg: ${sandstone.addBg};
-      --gr-selected: rgba(63, 133, 121, 0.25);
+      --gr-selected: color-mix(in srgb, var(--gr-accent) 25%, transparent);
     }
 
     /* EB Garamond at Medium (500) reads cleanly on screen; keep mono at 400. */
@@ -348,9 +376,9 @@ in
   appearance = if dark then "dark" else "light";
   canvas = active.page;
   accent = active.accent;
-  colors = rolesFor active dark;
+  colors = rolesFor active;
   variants = {
-    ${if dark then "light" else "dark"} = rolesFor opposite (!dark);
+    ${if dark then "light" else "dark"} = rolesFor opposite;
   };
   inherit css;
 }

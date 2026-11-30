@@ -61,13 +61,17 @@ let
   useTheme = cfg.theme && config.desktop.graphideTheme.enable;
   themeFile = pkgs.writeText "t3code-theme-graphide.json"
     (builtins.toJSON (import ./t3code-theme.nix {
+      inherit lib;
       graphideTheme = config.lib.graphideTheme;
     }));
   settingsPatchData =
     lib.optionalAttrs (providerInstances != { }) { inherit providerInstances; }
     // lib.optionalAttrs useTheme {
       defaultTheme = "graphide";
-      defaultAppearance = if config.lib.graphideTheme.dark then "dark" else "light";
+      # Follow the desktop's live color-scheme (dconf prefer-dark/prefer-light,
+      # managed by desktop.graphideTheme), so basalt <-> sandstone flips live
+      # without restarting T3.
+      defaultAppearance = "system";
     };
   settingsPatch = pkgs.writeText "t3code-settings-patch.json"
     (builtins.toJSON settingsPatchData);
@@ -159,8 +163,9 @@ in
           (following programs.graphide-shell.palette and .scheme: basalt dark
           and sandstone light), install it as a regular file in
           ~/.t3/userdata/themes/graphide.json (T3 rejects symlinks with
-          O_NOFOLLOW), and point settings.json's defaultTheme and
-          defaultAppearance at it on activation.
+          O_NOFOLLOW), and point settings.json's defaultTheme at "graphide"
+          with defaultAppearance = "system" so basalt <-> sandstone follows
+          the desktop's live color-scheme without restarting T3.
         '';
       };
     };

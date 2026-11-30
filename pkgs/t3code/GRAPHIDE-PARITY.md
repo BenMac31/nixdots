@@ -148,16 +148,13 @@ direction is the way out, as it is in tmux. In the chat and its composer
 
 ## The look
 
-Ben runs gred's Vim window on Verdigris Ink (`[gred] base = "gred"`,
-`theme = "ink"`, `chrome = "minimal"`, density 1). Two things carry that look
-into T3, and both are read from the source rather than guessed:
+T3's look comes from two layers:
 
-* **The theme**, `graphide-verdigris-ink.json` in this directory. Colours from
-  `Theme::ink` and `Theme::marble`; which surface takes which role from
-  `Docks::of_roles`, whose test pins `docks.sidebar == theme.page` and
-  `docks.statusbar == theme.chrome`. So the sidebar is the page's own ground
-  with a hairline beside it, not a lighter panel, the chrome is the darkest
-  surface, and `raised` is for what floats: dialogs, menus, cards.
+* **The theme**, generated in `modules/home-manager/term/ai/t3code-theme.nix`
+  from `desktop.graphideTheme` (`basalt` dark and `sandstone` light, `EB
+  Garamond` Medium UI, `JetBrains Mono` code and composer, square corners, 1px
+  rules, flat opaque surfaces). Installed on activation to
+  `~/.t3/userdata/themes/graphide.json` with `defaultAppearance = "system"`.
 * **The chrome this plugin paints**: the statusline, the which-key bar and the
   message line, to `chrome.rs`'s measures. See the README.
 
