@@ -239,11 +239,11 @@
         "nixpkgs-matrixserv": "nixpkgs-matrixserv"
       },
       "locked": {
-        "lastModified": 1795927953,
-        "narHash": "sha256-LoFC5f0uQo4vugLV2DCa7dybfTvT1+yP+wGfR85DEVU=",
+        "lastModified": 1796008333,
+        "narHash": "sha256-NqfrKyIbQeWuEAr0avXCUBWCNZ4WgqmrphEzaYTVLog=",
         "ref": "refs/heads/master",
-        "rev": "0d53fe9ab23344b2e1813a8992de7ba3af61451d",
-        "revCount": 3921,
+        "rev": "7d0938c0577f0fa8ceee296f4bbc7853699a98b4",
+        "revCount": 3925,
         "type": "git",
         "url": "ssh://git@github.com/GraphideHQ/graphide-tools"
       },
@@ -469,11 +469,11 @@
     },
     "nixpkgs-matrixserv": {
       "locked": {
-        "lastModified": 1795502373,
-        "narHash": "sha256-CiSQ3/bsP5gXG2SQzOgwhqwl9MkBRhQQqJd3YmpaYL4=",
+        "lastModified": 1795745122,
+        "narHash": "sha256-Gja9/QSid9d+cZFxkfouWo1V75Sm04sSFXQ9ZpwERXs=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "5b31ff946309736077f0c4ee23bb85d0a0a1c181",
+        "rev": "2ced669bc364aaadc953d5891c0d3edb6f521a00",
         "type": "github"
       },
       "original": {
