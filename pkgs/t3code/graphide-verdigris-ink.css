@@ -79,10 +79,18 @@
 /* The composer, to its own slots in fleet/src/composer.rs: the well is
    sunken with a hairline, radius 6, 12 of room either side and 8 over and
    under, its text mono 12.5 at 1.4, its placeholder faint, its caret 2 wide
-   in the accent, and its edge the accent at 0.55 while the keys go to it. */
-[data-slot="composer-host"]{--chat-composer-outline:var(--gr-line);--chat-composer-glass-surface:var(--gr-sunken);--chat-composer-attached-surface:var(--gr-sunken);--chat-composer-highlight:transparent;--chat-composer-attached-seam:var(--gr-line);border-radius:6px !important}
-[data-slot="composer-host"]:focus-within{--chat-composer-outline:var(--gr-accent-lit)}
-.composer-tiptap{font-family:var(--font-mono);font-size:12.5px;line-height:1.4;caret-color:var(--gr-accent)}
+   in the accent, and its edge the accent at 0.55 while the keys go to it.
+   The roles sit on the shell, not the host: in a thread T3 paints the well
+   from the shell's ::before, which the host's variables never reach, so a
+   host-only override left a raised, glass-translucent slab with T3's 2xl
+   corners behind a sunken 6px edge. The well is opaque whatever Settings'
+   glass opacity says, since gred paints flat. */
+[data-slot="composer-shell"]{--chat-composer-outline:var(--gr-line) !important;--chat-composer-glass-surface:var(--gr-sunken) !important;--chat-composer-attached-surface:var(--gr-sunken) !important;--chat-composer-highlight:transparent !important;--chat-composer-attached-seam:var(--gr-line) !important;--glass-opacity:100% !important}
+[data-slot="composer-shell"]:focus-within{--chat-composer-outline:var(--gr-accent-lit) !important}
+[data-slot="composer-host"],[data-slot="composer-shell"]::before,[data-slot="composer-host"]::before,[data-slot="composer-host"]::after,[data-chat-composer-main-surface],[data-chat-composer-surface]{border-radius:6px !important}
+/* T3 stops the prompt at max-h-52, which this sheet's tighter spacing makes
+   ~10 lines (183px); a long prompt gets half the window before it scrolls. */
+.composer-tiptap{font-family:var(--font-mono);font-size:12.5px;line-height:1.4;caret-color:var(--gr-accent);max-height:min(50dvh,32rem) !important}
 .composer-tiptap ::selection{background:var(--gr-selected)}
 .composer-tiptap [data-placeholder]::before,.composer-tiptap .is-empty::before{color:var(--gr-faint) !important}
 
