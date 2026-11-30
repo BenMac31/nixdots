@@ -341,18 +341,32 @@ and `<C-i>` for the jump list.
 What was in `keybindings.json` before Nix first wrote it is kept beside it as
 `keybindings.json.before-nix`.
 
+## FIFO sidebar
+
+Stock T3 sorts the active inbox (and Working / boring-sidebar thread lists)
+LIFO: every thread that finishes working returns to the top of the inbox and
+pushes older waiting threads down. `patch-fifo-sidebar.py` flips the comparator
+in `Sidebar.logic-*.js` (and the default un-reordered `activeOrderKey` fallback
+in `entities-*.js`) to ascending order, so the thread that entered the inbox
+first stays at the top and newly completed threads join the bottom of the queue.
+Pinned, Snoozed, and Settled keep their stock ordering, and manual drag order
+in non-working-shelf mode is preserved.
+
 ## Off switches
 
 * `ai.t3code.vimComposer = false` in home-manager, then rebuild.
+* `ai.t3code.fifoSidebar = false` in home-manager, then rebuild, or set
+  `localStorage['t3code:sidebar-fifo'] = 'off'` in devtools for no rebuild.
 * `ai.t3code.keybindings = false` leaves `~/.t3/userdata/keybindings.json`
   alone. The sequences then eat their keys and do nothing, since the chords
   they send are unbound; the modal editing still works.
 * No rebuild: `__t3vim.disable()` in devtools, or set
   `localStorage['t3code:vim-composer'] = 'off'`.
 
-If a T3 release moves the renderer entry point, `inject-vim.py` fails the
-build rather than shipping a half-patched bundle. Turn the flag off to get a
-working T3 back in one rebuild, then fix the injector.
+If a T3 release moves the renderer entry point or rewrites the sidebar sort
+helpers, `inject-vim.py` or `patch-fifo-sidebar.py` fails the build rather than
+shipping a half-patched bundle. Turn the corresponding flag off to get a
+working T3 back in one rebuild, then fix the patcher.
 
 ## Reading T3's bundle
 

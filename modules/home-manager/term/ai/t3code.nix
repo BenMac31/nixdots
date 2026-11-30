@@ -104,6 +104,23 @@ in
           localStorage['t3code:vim-composer'] = 'off'.
         '';
       };
+      fifoSidebar = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Order T3's sidebar active inbox (and working/boring-sidebar lists)
+          FIFO instead of LIFO, by patching Sidebar.logic-*.js and
+          entities-*.js inside app.asar.
+
+          Oldest waiting threads stay at the top of the inbox, and newly
+          completed or returned threads append to the bottom instead of jumping
+          above existing work. Pinned, Snoozed, and Settled keep their stock
+          order.
+
+          Turn this off to restore stock LIFO sorting, or toggle at runtime
+          without a rebuild via localStorage['t3code:sidebar-fifo'] = 'off'.
+        '';
+      };
       keybindings = lib.mkOption {
         type = lib.types.bool;
         default = true;
@@ -128,7 +145,7 @@ in
   config = lib.mkIf cfg.enable (lib.mkMerge [
     {
       home.packages = [
-        (pkgs.callPackage ../../../../pkgs/t3code { inherit (cfg) vimComposer; })
+        (pkgs.callPackage ../../../../pkgs/t3code { inherit (cfg) vimComposer fifoSidebar; })
       ];
       xdg.mimeApps.defaultApplications = {
         "x-scheme-handler/t3code" = "t3code.desktop";

@@ -11,6 +11,11 @@
 # build also fails loudly rather than shipping a half-patched bundle if a T3
 # release moves the renderer entry point.
 , vimComposer ? true
+
+# Patch T3's sidebar thread sorting from LIFO (newest at top) to FIFO (oldest
+# waiting thread at top, newly completed/returned threads appended to the
+# bottom). Fails loudly if a T3 release rewrites the sidebar sort helpers.
+, fifoSidebar ? true
 }:
 
 stdenv.mkDerivation rec {
@@ -40,10 +45,15 @@ stdenv.mkDerivation rec {
   # plugin reaches a T3 command by dispatching a private Ctrl+Alt+Shift chord
   # that the table binds. A sequence pointing at an unbound chord eats the key
   # and does nothing, and nothing else would notice.
-  doCheck = vimComposer;
+  doCheck = vimComposer || fifoSidebar;
   checkPhase = ''
     runHook preCheck
-    ${python3.interpreter} ${./check-chords.py} ${./vim-composer.js} ${./keybindings.json}
+    ${lib.optionalString vimComposer ''
+      ${python3.interpreter} ${./check-chords.py} ${./vim-composer.js} ${./keybindings.json}
+    ''}
+    ${lib.optionalString fifoSidebar ''
+      ${python3.interpreter} ${./test-fifo-sidebar.py} ${./patch-fifo-sidebar.py}
+    ''}
     runHook postCheck
   '';
 
@@ -61,14 +71,21 @@ stdenv.mkDerivation rec {
 
   # app.asar carries an app.asar.unpacked tree beside it, so extract-and-repack
   # is out: packing drops the per-entry "unpacked" flags and would inline
-  # native modules that have to stay real files. inject-vim.py rewrites the one
-  # index.html entry in place instead and leaves the other 2787 byte-identical.
-  postInstall = lib.optionalString vimComposer ''
+  # native modules that have to stay real files. inject-vim.py and
+  # patch-fifo-sidebar.py rewrite only their target entries in place and leave
+  # the rest byte-identical.
+  postInstall = lib.optionalString (vimComposer || fifoSidebar) ''
     chmod u+w $out/lib/t3code/resources/app.asar
-    ${python3.interpreter} ${./inject-vim.py} \
-      $out/lib/t3code/resources/app.asar \
-      ${./vim-composer.js} \
-      ${./page-vim.js}
+    ${lib.optionalString vimComposer ''
+      ${python3.interpreter} ${./inject-vim.py} \
+        $out/lib/t3code/resources/app.asar \
+        ${./vim-composer.js} \
+        ${./page-vim.js}
+    ''}
+    ${lib.optionalString fifoSidebar ''
+      ${python3.interpreter} ${./patch-fifo-sidebar.py} \
+        $out/lib/t3code/resources/app.asar
+    ''}
     chmod a-w $out/lib/t3code/resources/app.asar
   '';
 
@@ -86,7 +103,7 @@ stdenv.mkDerivation rec {
       --add-flags $out/lib/t3code/resources/app.asar/apps/server/dist/bin.mjs
   '';
 
-  passthru = { inherit vimComposer; };
+  passthru = { inherit vimComposer fifoSidebar; };
 
   meta = {
     description = "Desktop app for coding agents"
