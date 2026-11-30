@@ -36,7 +36,7 @@ cp ~/.ssh/id_rsa ~/.ssh/id_rsa.pub "$work/s/ssh/"
 paths=(
   .ssh .gnupg .password-store .local/share/keyrings
   .config/gh .config/git .gitconfig .config/rbw .local/share/rbw
-  .docker .azure .yc .config/github-copilot .config/.wrangler
+  .docker .azure .config/github-copilot .config/.wrangler
   .claude.json .claude .codex .config/graphide .local/state/graphide
   .zsh_history .histfile
   Projects/graphide/CLAUDE.md Projects/graphide/AGENTS.md

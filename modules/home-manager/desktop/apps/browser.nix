@@ -38,10 +38,7 @@ in
     clearCookiesOnExit = mkOption { type = types.bool; default = true; };
     persistentSites = mkOption {
       type = types.listOf types.str;
-      default = [
-        "claude.ai" "anthropic.com" "chatgpt.com" "openai.com" "discord.com"
-        "github.com" "proton.me" "protonmail.com" "ycombinator.com" "linkedin.com" "x.com"
-      ];
+      default = [ ];
       description = "Domains whose cookies survive closing the browser.";
     };
     fonts = {
@@ -106,6 +103,10 @@ in
   };
 
   config = lib.mkIf (config.desktop.enable && cfg.enable) {
+    browser.persistentSites = [
+      "claude.ai" "anthropic.com" "chatgpt.com" "openai.com" "discord.com"
+      "github.com" "proton.me" "protonmail.com" "linkedin.com" "x.com"
+    ];
     # The app's tokens that the browsers' chrome reads, on the shell's ground.
     # The colour at an alpha is written `#rrggbb/0.35`, as the app's look does.
     browser.colours = lib.mapAttrs (_: lib.mkDefault) (with config.lib.graphideTheme.c; {
