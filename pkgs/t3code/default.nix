@@ -16,6 +16,11 @@
 # waiting thread at top, newly completed/returned threads appended to the
 # bottom). Fails loudly if a T3 release rewrites the sidebar sort helpers.
 , fifoSidebar ? true
+
+# Patch T3's sidebar so threads marked "Only show when clear" stay tucked in a
+# collapsed "When clear" shelf while any other non-pinned thread is active,
+# and automatically appear in Active once everything else is working or settled.
+, idleOnlySidebar ? true
 }:
 
 stdenv.mkDerivation rec {
@@ -45,7 +50,7 @@ stdenv.mkDerivation rec {
   # plugin reaches a T3 command by dispatching a private Ctrl+Alt+Shift chord
   # that the table binds. A sequence pointing at an unbound chord eats the key
   # and does nothing, and nothing else would notice.
-  doCheck = vimComposer || fifoSidebar;
+  doCheck = vimComposer || fifoSidebar || idleOnlySidebar;
   checkPhase = ''
     runHook preCheck
     ${lib.optionalString vimComposer ''
@@ -53,6 +58,9 @@ stdenv.mkDerivation rec {
     ''}
     ${lib.optionalString fifoSidebar ''
       ${python3.interpreter} ${./test-fifo-sidebar.py} ${./patch-fifo-sidebar.py}
+    ''}
+    ${lib.optionalString idleOnlySidebar ''
+      ${python3.interpreter} ${./test-idle-only-sidebar.py} ${./patch-idle-only-sidebar.py}
     ''}
     runHook postCheck
   '';
@@ -71,10 +79,10 @@ stdenv.mkDerivation rec {
 
   # app.asar carries an app.asar.unpacked tree beside it, so extract-and-repack
   # is out: packing drops the per-entry "unpacked" flags and would inline
-  # native modules that have to stay real files. inject-vim.py and
-  # patch-fifo-sidebar.py rewrite only their target entries in place and leave
-  # the rest byte-identical.
-  postInstall = lib.optionalString (vimComposer || fifoSidebar) ''
+  # native modules that have to stay real files. inject-vim.py,
+  # patch-fifo-sidebar.py, and patch-idle-only-sidebar.py rewrite only their
+  # target entries in place and leave the rest byte-identical.
+  postInstall = lib.optionalString (vimComposer || fifoSidebar || idleOnlySidebar) ''
     chmod u+w $out/lib/t3code/resources/app.asar
     ${lib.optionalString vimComposer ''
       ${python3.interpreter} ${./inject-vim.py} \
@@ -84,6 +92,10 @@ stdenv.mkDerivation rec {
     ''}
     ${lib.optionalString fifoSidebar ''
       ${python3.interpreter} ${./patch-fifo-sidebar.py} \
+        $out/lib/t3code/resources/app.asar
+    ''}
+    ${lib.optionalString idleOnlySidebar ''
+      ${python3.interpreter} ${./patch-idle-only-sidebar.py} \
         $out/lib/t3code/resources/app.asar
     ''}
     chmod a-w $out/lib/t3code/resources/app.asar
@@ -103,7 +115,7 @@ stdenv.mkDerivation rec {
       --add-flags $out/lib/t3code/resources/app.asar/apps/server/dist/bin.mjs
   '';
 
-  passthru = { inherit vimComposer fifoSidebar; };
+  passthru = { inherit vimComposer fifoSidebar idleOnlySidebar; };
 
   meta = {
     description = "Desktop app for coding agents"

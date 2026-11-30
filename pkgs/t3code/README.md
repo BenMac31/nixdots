@@ -351,21 +351,35 @@ first stays at the top and newly completed threads join the bottom of the queue.
 Pinned, Snoozed, and Settled keep their stock ordering, and manual drag order
 in non-working-shelf mode is preserved.
 
+## Idle-only ("When clear") threads
+
+`patch-idle-only-sidebar.py` adds an "Only show when clear" / "Always show"
+toggle to T3's thread context menu (and multi-select menu) in `main-*.js`.
+Marked threads stay out of the active inbox and tuck into a collapsed "When
+clear" shelf at the bottom of the sidebar whenever any other non-pinned thread
+is active (needs attention). As soon as every other non-pinned thread is
+working, settled, or snoozed, the marked threads automatically appear in the
+active inbox and the "When clear" shelf disappears. Choices persist in
+`localStorage['t3code:sidebar-idle-only:threads']` and remain searchable via
+sidebar search even while hidden.
+
 ## Off switches
 
 * `ai.t3code.vimComposer = false` in home-manager, then rebuild.
 * `ai.t3code.fifoSidebar = false` in home-manager, then rebuild, or set
   `localStorage['t3code:sidebar-fifo'] = 'off'` in devtools for no rebuild.
+* `ai.t3code.idleOnlySidebar = false` in home-manager, then rebuild, or set
+  `localStorage['t3code:sidebar-idle-only'] = 'off'` in devtools for no rebuild.
 * `ai.t3code.keybindings = false` leaves `~/.t3/userdata/keybindings.json`
   alone. The sequences then eat their keys and do nothing, since the chords
   they send are unbound; the modal editing still works.
 * No rebuild: `__t3vim.disable()` in devtools, or set
   `localStorage['t3code:vim-composer'] = 'off'`.
 
-If a T3 release moves the renderer entry point or rewrites the sidebar sort
-helpers, `inject-vim.py` or `patch-fifo-sidebar.py` fails the build rather than
-shipping a half-patched bundle. Turn the corresponding flag off to get a
-working T3 back in one rebuild, then fix the patcher.
+If a T3 release moves the renderer entry point or rewrites the sidebar helpers,
+`inject-vim.py`, `patch-fifo-sidebar.py`, or `patch-idle-only-sidebar.py` fails
+the build rather than shipping a half-patched bundle. Turn the corresponding
+flag off to get a working T3 back in one rebuild, then fix the patcher.
 
 ## Reading T3's bundle
 

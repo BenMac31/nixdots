@@ -136,6 +136,21 @@ in
           without a rebuild via localStorage['t3code:sidebar-fifo'] = 'off'.
         '';
       };
+      idleOnlySidebar = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Allow marking threads (via right-click or multi-select context menu)
+          as "Only show when clear", by patching main-*.js inside app.asar.
+
+          Marked threads stay hidden in a collapsed "When clear" shelf while
+          any other non-pinned thread is active, and automatically appear in
+          the active inbox once everything else is working, settled, or snoozed.
+
+          Turn this off to restore stock sidebar behavior, or toggle at runtime
+          without a rebuild via localStorage['t3code:sidebar-idle-only'] = 'off'.
+        '';
+      };
       keybindings = lib.mkOption {
         type = lib.types.bool;
         default = true;
@@ -173,7 +188,7 @@ in
   config = lib.mkIf cfg.enable (lib.mkMerge [
     {
       home.packages = [
-        (pkgs.callPackage ../../../../pkgs/t3code { inherit (cfg) vimComposer fifoSidebar; })
+        (pkgs.callPackage ../../../../pkgs/t3code { inherit (cfg) vimComposer fifoSidebar idleOnlySidebar; })
       ];
       xdg.mimeApps.defaultApplications = {
         "x-scheme-handler/t3code" = "t3code.desktop";
