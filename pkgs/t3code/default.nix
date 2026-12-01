@@ -31,6 +31,9 @@
 
 # Remove this backport when the packaged T3 release isolates Antigravity sessions.
 , antigravityIsolation ? true
+
+# Remove this backport once #45102 + #45769 land in a packaged T3 release.
+, antigravitySubagentSettlement ? true
 }:
 
 stdenv.mkDerivation rec {
@@ -60,7 +63,7 @@ stdenv.mkDerivation rec {
   # plugin reaches a T3 command by dispatching a private Ctrl+Alt+Shift chord
   # that the table binds. A sequence pointing at an unbound chord eats the key
   # and does nothing, and nothing else would notice.
-  doCheck = vimComposer || fifoSidebar || idleOnlySidebar || localAcpIcons;
+  doCheck = vimComposer || fifoSidebar || idleOnlySidebar || localAcpIcons || antigravitySubagentSettlement;
   checkPhase = ''
     runHook preCheck
     ${lib.optionalString vimComposer ''
@@ -74,6 +77,9 @@ stdenv.mkDerivation rec {
     ''}
     ${lib.optionalString localAcpIcons ''
       ${python3.interpreter} ${./test-local-acp-icons.py} ${./patch-local-acp-icons.py}
+    ''}
+    ${lib.optionalString antigravitySubagentSettlement ''
+      ${python3.interpreter} ${./test-antigravity-subagent-settlement.py} ${./patch-antigravity-subagent-settlement.py}
     ''}
     runHook postCheck
   '';
@@ -95,7 +101,7 @@ stdenv.mkDerivation rec {
   # native modules that have to stay real files. inject-vim.py,
   # patch-fifo-sidebar.py, and patch-idle-only-sidebar.py rewrite only their
   # target entries in place and leave the rest byte-identical.
-  postInstall = lib.optionalString (vimComposer || fifoSidebar || idleOnlySidebar || refreshAgent || localAcpIcons || antigravityIsolation) ''
+  postInstall = lib.optionalString (vimComposer || fifoSidebar || idleOnlySidebar || refreshAgent || localAcpIcons || antigravityIsolation || antigravitySubagentSettlement) ''
     chmod u+w $out/lib/t3code/resources/app.asar
     ${lib.optionalString vimComposer ''
       ${python3.interpreter} ${./inject-vim.py} \
@@ -124,6 +130,11 @@ stdenv.mkDerivation rec {
         $out/lib/t3code/resources/app.asar \
         ${./antigravity-slots.mjs} ${./inject-vim.py}
     ''}
+    ${lib.optionalString antigravitySubagentSettlement ''
+      ${python3.interpreter} ${./patch-antigravity-subagent-settlement.py} \
+        $out/lib/t3code/resources/app.asar \
+        ${./inject-vim.py}
+    ''}
     chmod a-w $out/lib/t3code/resources/app.asar
   '';
 
@@ -141,7 +152,7 @@ stdenv.mkDerivation rec {
       --add-flags $out/lib/t3code/resources/app.asar/apps/server/dist/bin.mjs
   '';
 
-  passthru = { inherit vimComposer fifoSidebar idleOnlySidebar refreshAgent localAcpIcons antigravityIsolation; };
+  passthru = { inherit vimComposer fifoSidebar idleOnlySidebar refreshAgent localAcpIcons antigravityIsolation antigravitySubagentSettlement; };
 
   meta = {
     description = "Desktop app for coding agents"
