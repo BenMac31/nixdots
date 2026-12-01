@@ -35,6 +35,11 @@
 # Remove this backport once #45102 + #45769 land in a packaged T3 release.
 , antigravitySubagentSettlement ? true
 
+# Point ACP agents at T3's terminal route (`acp-mcp-call`) when `agy` lists a
+# t3-code tool it cannot call (`tool delegate_task is not enabled for server
+# t3-code`). See patch-acp-mcp-fallback.py for when `agy` does this.
+, acpMcpFallback ? true
+
 # Inline ./telemetry-hook.js into the renderer for zero-keylogging human
 # composing/reading/reviewing/waiting telemetry posted to local ActivityWatch.
 , telemetryHook ? true
@@ -67,7 +72,7 @@ stdenv.mkDerivation rec {
   # plugin reaches a T3 command by dispatching a private Ctrl+Alt+Shift chord
   # that the table binds. A sequence pointing at an unbound chord eats the key
   # and does nothing, and nothing else would notice.
-  doCheck = vimComposer || fifoSidebar || idleOnlySidebar || localAcpIcons || antigravitySubagentSettlement || telemetryHook;
+  doCheck = vimComposer || fifoSidebar || idleOnlySidebar || localAcpIcons || antigravitySubagentSettlement || acpMcpFallback || telemetryHook;
   checkPhase = ''
     runHook preCheck
     ${lib.optionalString vimComposer ''
@@ -84,6 +89,9 @@ stdenv.mkDerivation rec {
     ''}
     ${lib.optionalString antigravitySubagentSettlement ''
       ${python3.interpreter} ${./test-antigravity-subagent-settlement.py} ${./patch-antigravity-subagent-settlement.py}
+    ''}
+    ${lib.optionalString acpMcpFallback ''
+      ${python3.interpreter} ${./test-acp-mcp-fallback.py} ${./patch-acp-mcp-fallback.py}
     ''}
     ${lib.optionalString telemetryHook ''
       ${python3.interpreter} ${./test-telemetry-hook.py} ${./inject-telemetry.py} ${./telemetry-hook.js} ${./inject-vim.py}
@@ -108,7 +116,7 @@ stdenv.mkDerivation rec {
   # native modules that have to stay real files. inject-vim.py,
   # patch-fifo-sidebar.py, and patch-idle-only-sidebar.py rewrite only their
   # target entries in place and leave the rest byte-identical.
-  postInstall = lib.optionalString (vimComposer || fifoSidebar || idleOnlySidebar || refreshAgent || localAcpIcons || antigravityIsolation || antigravitySubagentSettlement || telemetryHook) ''
+  postInstall = lib.optionalString (vimComposer || fifoSidebar || idleOnlySidebar || refreshAgent || localAcpIcons || antigravityIsolation || antigravitySubagentSettlement || acpMcpFallback || telemetryHook) ''
     chmod u+w $out/lib/t3code/resources/app.asar
     ${lib.optionalString vimComposer ''
       ${python3.interpreter} ${./inject-vim.py} \
@@ -148,6 +156,11 @@ stdenv.mkDerivation rec {
         $out/lib/t3code/resources/app.asar \
         ${./inject-vim.py}
     ''}
+    ${lib.optionalString acpMcpFallback ''
+      ${python3.interpreter} ${./patch-acp-mcp-fallback.py} \
+        $out/lib/t3code/resources/app.asar \
+        ${./inject-vim.py}
+    ''}
     chmod a-w $out/lib/t3code/resources/app.asar
   '';
 
@@ -165,7 +178,7 @@ stdenv.mkDerivation rec {
       --add-flags $out/lib/t3code/resources/app.asar/apps/server/dist/bin.mjs
   '';
 
-  passthru = { inherit vimComposer fifoSidebar idleOnlySidebar refreshAgent localAcpIcons antigravityIsolation antigravitySubagentSettlement telemetryHook; };
+  passthru = { inherit vimComposer fifoSidebar idleOnlySidebar refreshAgent localAcpIcons antigravityIsolation antigravitySubagentSettlement acpMcpFallback telemetryHook; };
 
   meta = {
     description = "Desktop app for coding agents"
