@@ -75,34 +75,35 @@ in
     };
     extensions = mkOption {
       type = types.attrsOf extension;
-      default = {
-        containers.firefox = { slug = "multi-account-containers"; id = "@testpilot-containers"; };
-        ublock-origin.firefox = { slug = "ublock-origin"; id = "uBlock0@raymondhill.net"; };
-        bitwarden = {
-          firefox = { slug = "bitwarden-password-manager"; id = "{446900e4-71c2-419f-a6a7-df9c091e268b}"; };
-          chromium = "nngceckbapebfimnlniiiahkandclblb";
-        };
-        libredirect.firefox = { slug = "libredirect"; id = "7esoorv3@alefvanoon.anonaddy.me"; };
-        darkreader = {
-          firefox = { slug = "darkreader"; id = "addon@darkreader.org"; };
-          chromium = "eimadpbcbfnmbkopoojfekhnkhdbieeh";
-        };
-        deep-fake-detector.firefox = { slug = "deep-fake-detector"; id = "{ddd3c206-589e-431d-93d0-897378f9200a}"; };
-        furiganaize.firefox = { slug = "furiganaize"; id = "{a2503cd4-4083-4c2f-bef2-37767a569867}"; };
-        yomitan = {
-          firefox = { slug = "yomitan"; id = "{6b733b82-9261-47ee-a595-2dda294a4d08}"; };
-          chromium = "likgccmbimhjbgkjambclfkhldnlhbnn";
-        };
-        sponsorblock = {
-          firefox = { slug = "sponsorblock"; id = "sponsorBlocker@ajay.app"; };
-          chromium = "mnjggcdmjocbbbhaepdhchncahnbgone";
-        };
-      };
+      default = { };
       description = "Extension choices and their store IDs; null skips installation in that browser.";
     };
   };
 
   config = lib.mkIf (config.desktop.enable && cfg.enable) {
+    browser.extensions = lib.mapAttrs (_: lib.mkDefault) {
+      containers.firefox = { slug = "multi-account-containers"; id = "@testpilot-containers"; };
+      ublock-origin.firefox = { slug = "ublock-origin"; id = "uBlock0@raymondhill.net"; };
+      bitwarden = {
+        firefox = { slug = "bitwarden-password-manager"; id = "{446900e4-71c2-419f-a6a7-df9c091e268b}"; };
+        chromium = "nngceckbapebfimnlniiiahkandclblb";
+      };
+      libredirect.firefox = { slug = "libredirect"; id = "7esoorv3@alefvanoon.anonaddy.me"; };
+      darkreader = {
+        firefox = { slug = "darkreader"; id = "addon@darkreader.org"; };
+        chromium = "eimadpbcbfnmbkopoojfekhnkhdbieeh";
+      };
+      deep-fake-detector.firefox = { slug = "deep-fake-detector"; id = "{ddd3c206-589e-431d-93d0-897378f9200a}"; };
+      furiganaize.firefox = { slug = "furiganaize"; id = "{a2503cd4-4083-4c2f-bef2-37767a569867}"; };
+      yomitan = {
+        firefox = { slug = "yomitan"; id = "{6b733b82-9261-47ee-a595-2dda294a4d08}"; };
+        chromium = "likgccmbimhjbgkjambclfkhldnlhbnn";
+      };
+      sponsorblock = {
+        firefox = { slug = "sponsorblock"; id = "sponsorBlocker@ajay.app"; };
+        chromium = "mnjggcdmjocbbbhaepdhchncahnbgone";
+      };
+    };
     browser.persistentSites = [
       "claude.ai" "anthropic.com" "chatgpt.com" "openai.com" "discord.com"
       "github.com" "proton.me" "protonmail.com" "linkedin.com" "x.com"
