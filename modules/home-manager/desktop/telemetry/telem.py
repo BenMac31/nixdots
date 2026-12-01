@@ -217,7 +217,7 @@ class AWReader:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
-    def _post(self, path: str, body: dict, timeout: float = 4.0):
+    def _post(self, path: str, body: dict | list, timeout: float = 4.0):
         data = json.dumps(body).encode("utf-8")
         req = urllib.request.Request(
             f"{self.base}{path}",
@@ -271,7 +271,7 @@ class AWReader:
             "duration": 0,
             "data": {"tag": tag.strip(), "note": note.strip()},
         }
-        self._post(f"/buckets/{urllib.parse.quote(bucket_id, safe='')}/events", ev)
+        self._post(f"/buckets/{urllib.parse.quote(bucket_id, safe='')}/events", [ev])
         return {"bucket": bucket_id, "timestamp": fmt_local_dt(now), "tag": tag.strip(), "note": note.strip()}
 
 

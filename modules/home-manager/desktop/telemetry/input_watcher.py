@@ -66,7 +66,7 @@ class AWClient:
         self.hostname = hostname
         self.created: set[str] = set()
 
-    def _req(self, method: str, path: str, body: dict | None = None, timeout: float = 3.0):
+    def _req(self, method: str, path: str, body: dict | list | None = None, timeout: float = 3.0):
         data = json.dumps(body).encode("utf-8") if body is not None else None
         headers = {"Content-Type": "application/json"} if data is not None else {}
         req = urllib.request.Request(f"{self.base}{path}", data=data, headers=headers, method=method)
@@ -100,7 +100,7 @@ class AWClient:
             self._req(
                 "POST",
                 f"/buckets/{urllib.parse.quote(bucket_id, safe='')}/events",
-                {"timestamp": iso_utc(start), "duration": round(max(0.0, duration), 3), "data": data},
+                [{"timestamp": iso_utc(start), "duration": round(max(0.0, duration), 3), "data": data}],
             )
             return True
         except Exception:

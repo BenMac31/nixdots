@@ -122,7 +122,7 @@
       mode: "cors",
       keepalive: !!keepalive,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      body: JSON.stringify([payload]),
     }).then((resp) => {
       if (!resp.ok) {
         activeBase = null;
