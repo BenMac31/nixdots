@@ -1,17 +1,24 @@
 #!/usr/bin/env python3
-"""Passive enricher daemon for ActivityWatch on NixOS/Hyprland.
+"""Passive enricher daemon for ActivityWatch on NixOS/Hyprland (v2).
 
 Publishes lightweight heartbeats to local aw-server for:
 - Session lock / suspend state (hyprlock + logind PrepareForSleep + clock jump)
 - Active calls and media playback (PipeWire mic/sink via pactl + playerctl)
+- Active terminal foreground process, CWD, and git repo (aw-watcher-terminal_<host>)
 - Pomodoro focus clock state (~/.local/state/graphide-shell/pomodoro.json)
 - Live T3 Code agent activity (~/.t3/userdata/statev2.sqlite, read-only)
+
+Also runs a tiny loopback-only CORS forwarder on 127.0.0.1:<proxy_port>
+strictly for T3 Code's renderer hook (aw-watcher-t3-activity_* and /api/0/info)
+so ephemeral localhost Electron origins never hit aw-server-rust CORS 403s.
 """
 
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -29,6 +36,10 @@ import urllib.request
 
 
 RUNNING = True
+
+TERMINAL_CLASSES = {"kitty", "foot", "alacritty", "ghostty", "wezterm", "org.wezfurlong.wezterm"}
+SHELL_NAMES = {"zsh", "bash", "sh", "fish", "dash", "nu", "tmux"}
+WRAPPER_NAMES = {"node", "python", "python3", "python3.11", "python3.12", "python3.13", "bun", "deno", "ruby", "env"}
 
 
 def _handle_stop(_signum, _frame):
@@ -92,7 +103,6 @@ class AWClient:
             self._req("POST", path, payload)
             return True
         except Exception:
-            # Drop cache so next tick re-checks server availability.
             self.created.discard(bucket_id)
             return False
 
@@ -111,6 +121,77 @@ class AWClient:
         except Exception:
             self.created.discard(bucket_id)
             return False
+
+
+def start_cors_forwarder(aw_host: str, aw_port: int, proxy_port: int) -> ThreadingHTTPServer | None:
+    """Loopback-only forwarder allowing T3 Code renderer to post to aw-watcher-t3-activity_*."""
+    upstream = f"http://{aw_host}:{aw_port}"
+    allowed_re = re.compile(r"^/api/0/(info|buckets/aw-watcher-t3-activity_[^/?#]+(/(events|heartbeat))?(\?.*)?)$")
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, _fmt, *_args):
+            return
+
+        def _send_cors(self):
+            origin = self.headers.get("Origin") or "*"
+            # Allow only loopback or Electron app/file origins.
+            if origin in ("null", "*") or re.match(r"^(https?://(127\.0\.0\.1|localhost)(:\d+)?|file://|app://)", origin):
+                self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
+        def do_OPTIONS(self):
+            self.send_response(204)
+            self._send_cors()
+            self.end_headers()
+
+        def _proxy(self, method: str):
+            if not allowed_re.match(self.path):
+                self.send_response(403)
+                self._send_cors()
+                self.end_headers()
+                return
+            length = int(self.headers.get("Content-Length") or "0")
+            body = self.rfile.read(min(length, 262144)) if length > 0 else None
+            headers = {}
+            if body is not None:
+                headers["Content-Type"] = self.headers.get("Content-Type") or "application/json"
+            req = urllib.request.Request(f"{upstream}{self.path}", data=body, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(req, timeout=3.0) as resp:
+                    raw = resp.read()
+                    self.send_response(resp.status)
+                    self._send_cors()
+                    self.send_header("Content-Type", resp.headers.get("Content-Type", "application/json"))
+                    self.end_headers()
+                    if raw:
+                        self.wfile.write(raw)
+            except urllib.error.HTTPError as exc:
+                raw = exc.read()
+                self.send_response(exc.code)
+                self._send_cors()
+                self.end_headers()
+                if raw:
+                    self.wfile.write(raw)
+            except Exception:
+                self.send_response(502)
+                self._send_cors()
+                self.end_headers()
+
+        def do_GET(self):
+            self._proxy("GET")
+
+        def do_POST(self):
+            self._proxy("POST")
+
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", proxy_port), Handler)
+        srv.daemon_threads = True
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        return srv
+    except Exception:
+        return None
 
 
 class SleepWatcher:
@@ -266,6 +347,121 @@ def read_media_state(pactl_bin: str, playerctl_bin: str) -> dict:
     }
 
 
+def _read_proc_stat(pid: int) -> tuple[str, int, int, int] | None:
+    """Return (comm, ppid, pgrp, tpgid) from /proc/<pid>/stat."""
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="ignore")
+        rparen = raw.rfind(")")
+        lparen = raw.find("(")
+        if lparen < 0 or rparen < 0:
+            return None
+        comm = raw[lparen + 1:rparen]
+        fields = raw[rparen + 2:].split()
+        # fields[0]=state, [1]=ppid, [2]=pgrp, [3]=session, [4]=tty_nr, [5]=tpgid
+        return comm, int(fields[1]), int(fields[2]), int(fields[5])
+    except Exception:
+        return None
+
+
+def _friendly_cmd(pid: int, comm: str) -> str:
+    c = comm.lstrip(".").removesuffix("-wrapped")
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+        parts = [p.decode("utf-8", "ignore") for p in raw.split(b"\0") if p]
+        if parts:
+            arg0 = os.path.basename(parts[0]).lstrip(".").removesuffix("-wrapped")
+            if arg0 and arg0 not in WRAPPER_NAMES:
+                c = arg0
+            elif len(parts) >= 2:
+                for tok in parts[1:4]:
+                    if not tok.startswith("-"):
+                        base = os.path.basename(tok)
+                        if base:
+                            c = base
+                            break
+    except Exception:
+        pass
+    return c[:64]
+
+
+def _nearest_git_root(cwd: str) -> tuple[str, str]:
+    if not cwd:
+        return "", ""
+    p = Path(cwd)
+    home = Path.home()
+    while True:
+        if (p / ".git").exists():
+            return p.name, str(p)
+        if p == p.parent or p == home:
+            break
+        p = p.parent
+    return "", ""
+
+
+def read_terminal_state(hyprctl_bin: str) -> dict | None:
+    """When active Hyprland window is a terminal, resolve foreground process + CWD + git repo."""
+    if not hyprctl_bin:
+        return None
+    try:
+        out = subprocess.check_output([hyprctl_bin, "activewindow", "-j"], text=True, stderr=subprocess.DEVNULL, timeout=1.5)
+        win = json.loads(out)
+    except Exception:
+        return None
+    if not isinstance(win, dict) or not win.get("pid"):
+        return None
+
+    cls = str(win.get("class") or "").strip()
+    if cls.lower() not in TERMINAL_CLASSES:
+        return None
+
+    term_pid = int(win["pid"])
+    children: dict[int, list[int]] = defaultdict(list)
+    stats: dict[int, tuple[str, int, int, int]] = {}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        p = int(entry)
+        st = _read_proc_stat(p)
+        if st is not None:
+            stats[p] = st
+            children[st[1]].append(p)
+
+    # Collect descendants of the terminal emulator PID.
+    desc: list[int] = []
+    stack = list(children.get(term_pid, []))
+    while stack:
+        cur = stack.pop()
+        desc.append(cur)
+        stack.extend(children.get(cur, []))
+    if not desc:
+        return None
+
+    # Prefer processes belonging to a child's foreground process group (tpgid > 0).
+    tpgids = {stats[p][3] for p in desc if p in stats and stats[p][3] > 0}
+    fg_candidates = [p for p in desc if p in stats and stats[p][2] in tpgids]
+    if not fg_candidates:
+        fg_candidates = desc
+
+    # Pick the deepest / newest non-shell foreground process; fall back to shell.
+    non_shells = [p for p in fg_candidates if _friendly_cmd(p, stats[p][0]).lower() not in SHELL_NAMES]
+    chosen = max(non_shells) if non_shells else max(fg_candidates)
+    fg_cmd = _friendly_cmd(chosen, stats[chosen][0])
+    try:
+        fg_cwd = os.readlink(f"/proc/{chosen}/cwd")
+    except Exception:
+        fg_cwd = ""
+    git_repo, git_root = _nearest_git_root(fg_cwd)
+
+    return {
+        "term_app": cls,
+        "fg_cmd": fg_cmd,
+        "fg_cwd": fg_cwd[:240],
+        "git_repo": git_repo[:80],
+        "git_root": git_root[:240],
+        "title": str(win.get("title") or "")[:140],
+    }
+
+
 def read_pomodoro_state(path: Path) -> dict | None:
     if not path.exists():
         return None
@@ -326,7 +522,6 @@ def read_t3_live_state(db_path: Path) -> dict | None:
             if model or provider:
                 models.add(str(model or provider))
 
-        # Count active top-level threads currently waiting for human response.
         waiting_row = conn.execute(
             """
             WITH active_top AS (
@@ -390,12 +585,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Personal telemetry enricher for ActivityWatch")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=5600)
-    parser.add_argument("--interval", type=float, default=5.0)
+    parser.add_argument("--proxy-port", type=int, default=5601)
+    parser.add_argument("--interval", type=float, default=3.0)
     parser.add_argument("--t3-db", default=str(Path.home() / ".t3/userdata/statev2.sqlite"))
     parser.add_argument("--pomodoro-state", default=str(Path.home() / ".local/state/graphide-shell/pomodoro.json"))
     parser.add_argument("--pactl", default="pactl")
     parser.add_argument("--playerctl", default="playerctl")
     parser.add_argument("--pgrep", default="pgrep")
+    parser.add_argument("--hyprctl", default="hyprctl")
     parser.add_argument("--dbus-monitor", default="dbus-monitor")
     args = parser.parse_args()
 
@@ -404,11 +601,13 @@ def main() -> int:
 
     hostname = socket.gethostname()
     aw = AWClient(args.host, args.port, hostname)
+    proxy_srv = start_cors_forwarder(args.host, args.port, args.proxy_port)
     sleep_watcher = SleepWatcher(args.dbus_monitor)
     sleep_watcher.start()
 
     session_bucket = f"aw-watcher-session_{hostname}"
     media_bucket = f"aw-watcher-media_{hostname}"
+    term_bucket = f"aw-watcher-terminal_{hostname}"
     pomo_bucket = f"aw-watcher-pomodoro_{hostname}"
     t3_bucket = f"aw-watcher-t3code_{hostname}"
     markers_bucket = f"aw-watcher-markers_{hostname}"
@@ -424,8 +623,7 @@ def main() -> int:
             now_wall = time.time()
             now_dt = utc_now()
             gap = now_wall - last_wall
-            if gap > max(25.0, args.interval * 4):
-                # Record a clean sleeping interval covering a suspend/resume jump.
+            if gap > max(25.0, args.interval * 5):
                 sleep_start = datetime.fromtimestamp(last_wall, tz=timezone.utc)
                 aw.post_event(session_bucket, "session.status", sleep_start, gap, {"status": "sleeping", "source": "clock-jump"})
             last_wall = now_wall
@@ -438,17 +636,25 @@ def main() -> int:
                 sess_status = "locked"
             else:
                 sess_status = "active"
-            aw.heartbeat(session_bucket, "session.status", {"status": sess_status}, pulsetime=args.interval * 3, timestamp=now_dt)
+            aw.heartbeat(session_bucket, "session.status", {"status": sess_status}, pulsetime=args.interval * 4, timestamp=now_dt)
 
             if sess_status != "sleeping":
-                media = read_media_state(args.pactl, args.playerctl)
-                aw.heartbeat(media_bucket, "media.status", media, pulsetime=args.interval * 3, timestamp=now_dt)
+                # Terminal attribution every tick (fast /proc inspection).
+                term = read_terminal_state(args.hyprctl)
+                if term is not None:
+                    aw.heartbeat(term_bucket, "terminal.context", term, pulsetime=args.interval * 3, timestamp=now_dt)
 
-                pomo = read_pomodoro_state(pomo_path)
-                if pomo is not None:
-                    aw.heartbeat(pomo_bucket, "pomodoro.status", pomo, pulsetime=args.interval * 3, timestamp=now_dt)
-
+                # Media/calls and Pomodoro every 2nd tick (~6s).
                 if tick % 2 == 0:
+                    media = read_media_state(args.pactl, args.playerctl)
+                    aw.heartbeat(media_bucket, "media.status", media, pulsetime=args.interval * 4, timestamp=now_dt)
+
+                    pomo = read_pomodoro_state(pomo_path)
+                    if pomo is not None:
+                        aw.heartbeat(pomo_bucket, "pomodoro.status", pomo, pulsetime=args.interval * 4, timestamp=now_dt)
+
+                # Live T3 Code snapshot every 3rd tick (~9s).
+                if tick % 3 == 0:
                     t3_state = read_t3_live_state(t3_db)
                     if t3_state is not None:
                         aw.heartbeat(t3_bucket, "t3code.status", t3_state, pulsetime=args.interval * 5, timestamp=now_dt)
@@ -460,6 +666,11 @@ def main() -> int:
                 time.sleep(0.5)
     finally:
         sleep_watcher.stop()
+        if proxy_srv is not None:
+            try:
+                proxy_srv.shutdown()
+            except Exception:
+                pass
     return 0
 
 

@@ -4,17 +4,31 @@ let
   cfg = config.telemetry;
   python = pkgs.python3;
   pythonToml = pkgs.python3.withPackages (ps: [ ps.tomlkit ]);
+  pythonEvdev = pkgs.python3.withPackages (ps: [ ps.evdev ]);
 
   awDbPath = "${config.home.homeDirectory}/.local/share/activitywatch/aw-server-rust/sqlite.db";
+  triageDbPath = "${config.home.homeDirectory}/.local/share/telemetry/triage.sqlite";
   categoriesPath = "${config.xdg.configHome}/telemetry/categories.toml";
+  goalsPath = "${config.xdg.configHome}/telemetry/goals.md";
+  poolUrl = config.services.ai-pool.url or "http://xiaserver:8317";
+
+  telemLibDir = pkgs.runCommand "telem-lib" { } ''
+    mkdir -p $out
+    cp ${./telem.py} $out/telem.py
+    cp ${./triage.py} $out/triage.py
+  '';
 
   telemPkg = pkgs.writeShellScriptBin "telem" ''
+    export PYTHONPATH="${telemLibDir}''${PYTHONPATH:+:$PYTHONPATH}"
     export TELEM_AW_HOST="''${TELEM_AW_HOST:-127.0.0.1}"
     export TELEM_AW_PORT="''${TELEM_AW_PORT:-${toString cfg.port}}"
     export TELEM_AW_DB="''${TELEM_AW_DB:-${awDbPath}}"
     export TELEM_T3_DB="''${TELEM_T3_DB:-${cfg.t3StateDb}}"
+    export TELEM_TRIAGE_DB="''${TELEM_TRIAGE_DB:-${triageDbPath}}"
     export TELEM_CATEGORIES="''${TELEM_CATEGORIES:-${categoriesPath}}"
-    exec ${lib.getExe python} ${./telem.py} "$@"
+    export TELEM_GOALS="''${TELEM_GOALS:-${goalsPath}}"
+    export TELEM_AI_POOL_URL="''${TELEM_AI_POOL_URL:-${poolUrl}}"
+    exec ${lib.getExe python} ${telemLibDir}/telem.py "$@"
   '';
 
   telemMcpPkg = pkgs.writeShellScriptBin "telem-mcp" ''
@@ -26,22 +40,38 @@ let
     exec ${lib.getExe python} ${./enricher.py} \
       --host 127.0.0.1 \
       --port ${toString cfg.port} \
-      --interval 5 \
+      --proxy-port ${toString cfg.proxyPort} \
+      --interval 3 \
       --t3-db ${lib.escapeShellArg cfg.t3StateDb} \
       --pomodoro-state ${lib.escapeShellArg cfg.pomodoroStateFile} \
       --pactl ${pkgs.pulseaudio}/bin/pactl \
       --playerctl ${pkgs.playerctl}/bin/playerctl \
       --pgrep ${pkgs.procps}/bin/pgrep \
+      --hyprctl ${pkgs.hyprland}/bin/hyprctl \
       --dbus-monitor ${pkgs.dbus}/bin/dbus-monitor
+  '';
+
+  inputWatcherBin = pkgs.writeShellScript "telemetry-input-watcher" ''
+    exec ${lib.getExe pythonEvdev} ${./input_watcher.py} \
+      --host 127.0.0.1 \
+      --port ${toString cfg.port} \
+      --bucket-seconds 5 \
+      --reading-grace 20 \
+      --idle-threshold 25
   '';
 in
 {
   options.telemetry = {
-    enable = lib.mkEnableOption "local personal ADHD telemetry (ActivityWatch, enrichers, T3 Code metrics, and MCP server)";
+    enable = lib.mkEnableOption "local personal ADHD telemetry v2 (ActivityWatch, T3 hook, evdev cadence, enrichers, goal-aware triage, and MCP server)";
     port = lib.mkOption {
       type = lib.types.port;
       default = 5600;
       description = "Loopback port for aw-server-rust.";
+    };
+    proxyPort = lib.mkOption {
+      type = lib.types.port;
+      default = 5601;
+      description = "Loopback-only CORS forwarder port for T3 Code renderer telemetry hook.";
     };
     idleTimeoutSeconds = lib.mkOption {
       type = lib.types.ints.positive;
@@ -57,6 +87,11 @@ in
       type = lib.types.ints.positive;
       default = 5;
       description = "Polling interval for idle/AFK heartbeats in seconds.";
+    };
+    inputCadence = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Run zero-PII evdev input cadence watcher (requires input group membership).";
     };
     t3StateDb = lib.mkOption {
       type = lib.types.str;
@@ -134,7 +169,7 @@ in
 
     systemd.user.services.telemetry-enricher = {
       Unit = {
-        Description = "Personal telemetry enricher (lock/sleep, calls/media, Pomodoro, live T3 Code)";
+        Description = "Personal telemetry enricher (lock/sleep, calls/media, terminal CWD, Pomodoro, T3 Code, CORS forwarder)";
         PartOf = [ "graphical-session.target" ];
         After = [ "graphical-session.target" "aw-server.service" ];
         Wants = [ "aw-server.service" ];
@@ -149,14 +184,35 @@ in
       };
     };
 
-    # Seed an editable default categories file once and wire MCP servers without
-    # clobbering runtime-managed JSON/TOML configs.
+    systemd.user.services.telemetry-input-watcher = lib.mkIf cfg.inputCadence {
+      Unit = {
+        Description = "Zero-PII evdev input cadence watcher for personal telemetry";
+        PartOf = [ "graphical-session.target" ];
+        After = [ "graphical-session.target" "aw-server.service" ];
+        Wants = [ "aw-server.service" ];
+      };
+      Service = {
+        ExecStart = "${inputWatcherBin}";
+        Restart = "on-failure";
+        RestartSec = 5;
+      };
+      Install = {
+        WantedBy = [ "graphical-session.target" ];
+      };
+    };
+
+    # Seed editable categories/goals files once (upgrading an untouched v1 categories seed)
+    # and register telem-mcp across Claude, Codex, and Antigravity configs.
     home.activation.telemetrySetup = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
       if [ -z "''${DRY_RUN:-}" ]; then
-        mkdir -p "${config.xdg.configHome}/telemetry"
-        if [ ! -e "${categoriesPath}" ]; then
+        mkdir -p "${config.xdg.configHome}/telemetry" "${config.home.homeDirectory}/.local/share/telemetry"
+        if [ ! -e "${categoriesPath}" ] || ${pkgs.gnugrep}/bin/grep -q '^# Personal telemetry category rules for `telem`\.$' "${categoriesPath}"; then
           cp ${./categories.toml} "${categoriesPath}"
           chmod 644 "${categoriesPath}"
+        fi
+        if [ ! -e "${goalsPath}" ]; then
+          cp ${./goals.md} "${goalsPath}"
+          chmod 644 "${goalsPath}"
         fi
         ${lib.optionalString cfg.wireMcp ''
           run ${lib.getExe pythonToml} ${./wire-mcp.py} "${config.home.profileDirectory}/bin/telem-mcp"

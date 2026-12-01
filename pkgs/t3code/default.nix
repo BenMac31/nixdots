@@ -34,6 +34,10 @@
 
 # Remove this backport once #45102 + #45769 land in a packaged T3 release.
 , antigravitySubagentSettlement ? true
+
+# Inline ./telemetry-hook.js into the renderer for zero-keylogging human
+# composing/reading/reviewing/waiting telemetry posted to local ActivityWatch.
+, telemetryHook ? true
 }:
 
 stdenv.mkDerivation rec {
@@ -63,7 +67,7 @@ stdenv.mkDerivation rec {
   # plugin reaches a T3 command by dispatching a private Ctrl+Alt+Shift chord
   # that the table binds. A sequence pointing at an unbound chord eats the key
   # and does nothing, and nothing else would notice.
-  doCheck = vimComposer || fifoSidebar || idleOnlySidebar || localAcpIcons || antigravitySubagentSettlement;
+  doCheck = vimComposer || fifoSidebar || idleOnlySidebar || localAcpIcons || antigravitySubagentSettlement || telemetryHook;
   checkPhase = ''
     runHook preCheck
     ${lib.optionalString vimComposer ''
@@ -80,6 +84,9 @@ stdenv.mkDerivation rec {
     ''}
     ${lib.optionalString antigravitySubagentSettlement ''
       ${python3.interpreter} ${./test-antigravity-subagent-settlement.py} ${./patch-antigravity-subagent-settlement.py}
+    ''}
+    ${lib.optionalString telemetryHook ''
+      ${python3.interpreter} ${./test-telemetry-hook.py} ${./inject-telemetry.py} ${./telemetry-hook.js} ${./inject-vim.py}
     ''}
     runHook postCheck
   '';
@@ -101,13 +108,19 @@ stdenv.mkDerivation rec {
   # native modules that have to stay real files. inject-vim.py,
   # patch-fifo-sidebar.py, and patch-idle-only-sidebar.py rewrite only their
   # target entries in place and leave the rest byte-identical.
-  postInstall = lib.optionalString (vimComposer || fifoSidebar || idleOnlySidebar || refreshAgent || localAcpIcons || antigravityIsolation || antigravitySubagentSettlement) ''
+  postInstall = lib.optionalString (vimComposer || fifoSidebar || idleOnlySidebar || refreshAgent || localAcpIcons || antigravityIsolation || antigravitySubagentSettlement || telemetryHook) ''
     chmod u+w $out/lib/t3code/resources/app.asar
     ${lib.optionalString vimComposer ''
       ${python3.interpreter} ${./inject-vim.py} \
         $out/lib/t3code/resources/app.asar \
         ${./vim-composer.js} \
         ${./page-vim.js}
+    ''}
+    ${lib.optionalString telemetryHook ''
+      ${python3.interpreter} ${./inject-telemetry.py} \
+        $out/lib/t3code/resources/app.asar \
+        ${./telemetry-hook.js} \
+        ${./inject-vim.py}
     ''}
     ${lib.optionalString fifoSidebar ''
       ${python3.interpreter} ${./patch-fifo-sidebar.py} \
@@ -152,7 +165,7 @@ stdenv.mkDerivation rec {
       --add-flags $out/lib/t3code/resources/app.asar/apps/server/dist/bin.mjs
   '';
 
-  passthru = { inherit vimComposer fifoSidebar idleOnlySidebar refreshAgent localAcpIcons antigravityIsolation antigravitySubagentSettlement; };
+  passthru = { inherit vimComposer fifoSidebar idleOnlySidebar refreshAgent localAcpIcons antigravityIsolation antigravitySubagentSettlement telemetryHook; };
 
   meta = {
     description = "Desktop app for coding agents"

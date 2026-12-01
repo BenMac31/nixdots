@@ -195,13 +195,22 @@ in
           the desktop's live color-scheme without restarting T3.
         '';
       };
+      telemetryHook = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Inline pkgs/t3code/telemetry-hook.js into T3's renderer for zero-keylogging
+          per-thread composing/reading/reviewing/waiting telemetry posted to local
+          ActivityWatch. Turn off at runtime with localStorage['t3code:telemetry-hook'] = 'off'.
+        '';
+      };
     };
   };
   config = lib.mkIf cfg.enable (lib.mkMerge [
     {
       home.packages = [
         (pkgs.callPackage ../../../../pkgs/t3code {
-          inherit (cfg) vimComposer fifoSidebar idleOnlySidebar refreshAgent localAcpIcons;
+          inherit (cfg) vimComposer fifoSidebar idleOnlySidebar refreshAgent localAcpIcons telemetryHook;
         })
       ];
       xdg.mimeApps.defaultApplications = {

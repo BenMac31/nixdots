@@ -1,33 +1,63 @@
-# Personal telemetry category rules for `telem`.
-# Edit freely; Nix only creates this file if it does not already exist.
+# Personal telemetry category rules for `telem` (v2).
+# Edit freely; Nix only creates this file if it does not already exist
+# (or upgrades an unmodified v1 seed).
 #
 # Rules are evaluated in order; the first matching rule wins.
 # Each rule can match any combination of:
 #   apps    = substrings matched against window app/class (case-insensitive)
 #   domains = exact domain or subdomain suffix matched against browser URL host
-#   titles  = substrings matched against window/tab title (case-insensitive)
-#   regex   = optional regex matched against "<app> <domain> <title>"
-#
-# Productive categories count toward focus streaks and deep-work metrics.
-# Drift categories count toward drift episodes and distraction triggers.
+#   titles  = substrings matched against window/tab title or terminal cwd/repo
+#   paths   = substrings matched against terminal fg_cwd / git_root / project path
+#   regex   = optional regex matched against "<app> <domain> <path> <title>"
 
 productive_categories = [
   "agent-orchestration",
   "deep-work",
   "research",
-  "system-nix",
   "writing",
+]
+
+infra_categories = [
+  "infra-overhead",
+]
+
+off_task_categories = [
+  "off-task",
+  "gaming",
 ]
 
 drift_categories = [
   "drift",
   "gaming",
+  "off-task",
 ]
 
+# Personal side quests and non-Graphide repos evaluated BEFORE generic dev apps.
 [[rules]]
-category = "agent-orchestration"
-apps = ["t3code", "com.t3tools.t3code", "opencode", "cursor"]
-domains = ["claude.ai", "chatgpt.com", "openai.com", "anthropic.com", "aistudio.google.com"]
+category = "off-task"
+paths = [
+  "/projects/mic",
+  "/documents/securicats",
+  "/downloads/bs",
+  "securicats",
+  "graphy-chan",
+  "beatsaber",
+]
+titles = [
+  "mic /",
+  "orbis",
+  "deeptime",
+  "securicats",
+  "beat saber",
+  "graphy-chan",
+  "quest modding",
+]
+
+# NixOS / desktop / personal tooling infra (tracked separately from core Graphide product work).
+[[rules]]
+category = "infra-overhead"
+paths = ["/home/greencheetah/nixos", "/projects/nixos", "nixdots"]
+titles = ["~/nixos", "nixos", "nixdots", "home-manager", "hyprland", "quickshell", "flake.nix", "vim-composer", "personal telemetry"]
 
 [[rules]]
 category = "calls"
@@ -71,6 +101,11 @@ apps = [
 titles = ["balatro", "bloons td", "deep rock galactic", "dead cells", "celeste", "cuphead", "castle crashers"]
 
 [[rules]]
+category = "agent-orchestration"
+apps = ["t3code", "com.t3tools.t3code", "opencode", "cursor"]
+domains = ["claude.ai", "chatgpt.com", "openai.com", "anthropic.com", "aistudio.google.com"]
+
+[[rules]]
 category = "comms"
 apps = ["discord", "vesktop", "fractal", "slack", "telegram", "signal", "thunderbird", "grail", "composal"]
 domains = [
@@ -85,10 +120,6 @@ domains = [
   "bookface.ycombinator.com",
   "ben-comms-hub.prairiedog-galaxy.ts.net",
 ]
-
-[[rules]]
-category = "system-nix"
-titles = ["nixos", "nixdots", "home-manager", "hyprland", "flake.nix"]
 
 [[rules]]
 category = "deep-work"

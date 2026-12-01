@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local stdio MCP server exposing personal ADHD telemetry and T3 Code productivity metrics."""
+"""Local stdio MCP server exposing personal ADHD telemetry, T3 Code metrics, and v2 goal-aware audits."""
 
 from __future__ import annotations
 
@@ -12,25 +12,61 @@ import sys
 TELEM_BIN = os.environ.get("TELEM_BIN", "telem")
 
 WINDOW_PROPS = {
-    "today": {"type": "boolean", "description": "Today (local midnight to now). Default when no other window is given."},
-    "yesterday": {"type": "boolean", "description": "Yesterday (full local day)."},
-    "days": {"type": "integer", "description": "Last N calendar days including today (e.g. 7 for last week)."},
+    "today": {"type": "boolean", "description": "Today's waking workday (default 5:00 AM local to now)."},
+    "yesterday": {"type": "boolean", "description": "Yesterday's full waking workday (5:00 AM to 5:00 AM local)."},
+    "days": {"type": "integer", "description": "Last N waking days including today (e.g. 7 for last week)."},
     "hours": {"type": "number", "description": "Last H hours (e.g. 4 for the last 4 hours)."},
     "since": {"type": "string", "description": "Start date (YYYY-MM-DD) or ISO timestamp."},
     "until": {"type": "string", "description": "End date (YYYY-MM-DD) or ISO timestamp."},
+    "day_start_hour": {"type": "integer", "description": "Local waking-day start hour 0-23 (default 5 for 5:00 AM)."},
+    "midnight": {"type": "boolean", "description": "Shortcut for day_start_hour=0 (midnight boundary)."},
 }
 
 TOOLS = [
     {
         "name": "telemetry_status",
-        "description": "Check health of local ActivityWatch server, active collector buckets, and T3 Code statev2.sqlite.",
+        "description": "Check health of local ActivityWatch server, all v2 collector buckets (including T3 renderer hook, input cadence, terminal), triage DB, and T3 Code statev2.sqlite.",
         "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "telemetry_audit",
+        "description": (
+            "v2 Strategic Productivity Audit: measures TRUE human time (composing/reading/reviewing/waiting, "
+            "never inflated by background agent compute) across 5 goal-aware buckets (critical, enabling, tangential, "
+            "off-task, drift), ranks top work units (T3 threads + standalone Claude/Codex CLI sessions + terminal/browser blocks) "
+            "by human cost & attention tax, compares inputs vs. external outputs (ben-comms-hub outbound sent/replies + git commits), "
+            "and identifies top drift triggers."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **WINDOW_PROPS,
+                "no_llm": {"type": "boolean", "description": "Skip Tier 2 LLM triage and use cached/deterministic rules only."},
+                "format": {"type": "string", "enum": ["markdown", "json"], "description": "Output format (default json)."},
+            },
+        },
+    },
+    {
+        "name": "telemetry_tag",
+        "description": (
+            "Persist a manual strategic triage override for a work unit ID (e.g. 't3:<thread_id>' or 'cli:claude:<session_id>') "
+            "into triage.sqlite. Overrides immediately update audits and calibrate future LLM triage."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "unit_id": {"type": "string", "description": "Work unit ID from telemetry_audit (e.g. t3:<id>, cli:claude:<id>)."},
+                "bucket": {"type": "string", "enum": ["critical", "enabling", "tangential", "off-task", "drift"]},
+                "note": {"type": "string", "description": "Optional reason/calibration note."},
+            },
+            "required": ["unit_id", "bucket"],
+        },
     },
     {
         "name": "telemetry_summary",
         "description": (
-            "Unified personal ADHD telemetry summary combining desktop windows, browser domains, calls/media, "
-            "context-switch rate, focus streaks, drift episodes, and T3 Code productivity & correlation."
+            "Unified personal ADHD telemetry summary combining desktop windows, browser domains, terminal repos, "
+            "calls/media, context-switch rate, focus streaks, drift episodes, and T3 Code productivity & correlation."
         ),
         "inputSchema": {
             "type": "object",
@@ -73,7 +109,7 @@ TOOLS = [
     },
     {
         "name": "telemetry_timeline",
-        "description": "Noise-filtered chronological activity blocks across apps, browser domains, calls, and personal markers.",
+        "description": "Noise-filtered chronological activity blocks across apps, browser domains, terminal repos, calls, and personal markers.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -85,7 +121,7 @@ TOOLS = [
     {
         "name": "telemetry_drift",
         "description": (
-            "List unplanned drift/gaming episodes, what activity immediately preceded each drift, whether a T3 agent "
+            "List unplanned drift/off-task episodes, what activity immediately preceded each drift, whether a T3 agent "
             "was running at drift start, and high-frequency context-switch ping-pong bursts."
         ),
         "inputSchema": {
@@ -110,12 +146,12 @@ TOOLS = [
     },
     {
         "name": "telemetry_sql",
-        "description": "Run a read-only SQLite query (SELECT/WITH/PRAGMA) against local T3 Code DB ('t3') or ActivityWatch DB ('aw').",
+        "description": "Run a read-only SQLite query (SELECT/WITH/PRAGMA) against local T3 Code DB ('t3'), ActivityWatch DB ('aw'), or triage DB ('triage').",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Read-only SQLite SELECT/WITH query."},
-                "db": {"type": "string", "enum": ["t3", "aw"], "description": "Target DB: 't3' (default) or 'aw'."},
+                "db": {"type": "string", "enum": ["t3", "aw", "triage"], "description": "Target DB: 't3' (default), 'aw', or 'triage'."},
                 "limit": {"type": "integer", "description": "Max rows returned (default 100, max 500)."},
             },
             "required": ["query"],
@@ -137,9 +173,13 @@ def _append_window_args(cmd: list[str], args: dict) -> None:
         cmd += ["--since", str(args["since"])]
     if args.get("until"):
         cmd += ["--until", str(args["until"])]
+    if args.get("day_start_hour") is not None:
+        cmd += ["--day-start-hour", str(int(args["day_start_hour"]))]
+    if args.get("midnight"):
+        cmd.append("--midnight")
 
 
-def run_telem(args_list: list[str], timeout: int = 30) -> tuple[int, str, str]:
+def run_telem(args_list: list[str], timeout: int = 60) -> tuple[int, str, str]:
     proc = subprocess.run(
         [TELEM_BIN, *args_list],
         capture_output=True,
@@ -152,6 +192,17 @@ def run_telem(args_list: list[str], timeout: int = 30) -> tuple[int, str, str]:
 def call_tool(name: str, args: dict) -> dict:
     if name == "telemetry_status":
         cmd = ["status", "--json"]
+    elif name == "telemetry_audit":
+        cmd = ["audit"]
+        _append_window_args(cmd, args)
+        if args.get("no_llm"):
+            cmd.append("--no-llm")
+        if args.get("format", "json") == "json":
+            cmd.append("--json")
+    elif name == "telemetry_tag":
+        cmd = ["tag", "--json", str(args["unit_id"]), str(args["bucket"])]
+        if args.get("note"):
+            cmd.append(str(args["note"]))
     elif name == "telemetry_summary":
         cmd = ["summary"]
         _append_window_args(cmd, args)
@@ -224,7 +275,7 @@ def main() -> int:
                 {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "telemetry", "version": "0.1.0"},
+                    "serverInfo": {"name": "telemetry", "version": "0.2.0"},
                 },
             )
         elif method == "notifications/initialized":
