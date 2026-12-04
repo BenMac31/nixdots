@@ -128,9 +128,6 @@
   # dies on the rollback; the image is invalidated too, so the next boot is
   # cold. Shutdown mode powers off without that check.
   systemd.sleep.settings.Sleep.HibernateMode = "shutdown";
-  # Also what resumes from the swapfile: systemd's initrd reads the
-  # HibernateLocation EFI variable, so no resume_offset is needed.
-  boot.initrd.systemd.enable = true;
   # Thawing devices to write the image makes mt7925e reset the chip, and its
   # reset worker oopses in napi_disable on an RX queue the MT7925 does not
   # have (c4edf9e3e0e5). The image is never written and the next boot is

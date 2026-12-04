@@ -52,9 +52,6 @@ in
   config = lib.mkIf cfg.enable {
     services.matrix-continuwuity = {
       enable = true;
-      # nixpkgs' default, 0.5.10, has the SEC8 bug and is marked insecure. The
-      # first start on _latest migrates the RocksDB database in place.
-      package = pkgs.matrix-continuwuity_latest;
 
       settings.global = {
         server_name = cfg.serverName;

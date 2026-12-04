@@ -4,9 +4,21 @@ let
   playerctl = "${pkgs.playerctl}/bin/playerctl";
   brightnessctl = "${pkgs.brightnessctl}/bin/brightnessctl";
   pactl = "${pkgs.pulseaudio}/bin/pactl";
-  socat = "${pkgs.socat}/bin/socat";
   hyprctl = "${pkgs.hyprland}/bin/hyprctl";
   jq = "${pkgs.jq}/bin/jq";
+  # Hyprland's Lua config has no per-workspace keyword, so a layout is a
+  # workspace rule evaluated at runtime, as the old `keyword workspace` was.
+  # 0.57 rejects `name:` with a number, so numbered workspaces go by ID.
+  wsLayout = ''
+    ws_layout() {
+      case $1 in
+        special:*) sel=$1 ;;
+        *[!0-9]*) sel="name:$1" ;;
+        *) sel=$1 ;;
+      esac
+      ${hyprctl} eval "hl.workspace_rule({ workspace = $(${jq} -rn --arg ws "$sel" '$ws|@json'), layout = \"$2\" })"
+    }
+  '';
   graphideShell = lib.attrByPath [ "programs" "graphide-shell" "enable" ] false config;
   # The ink of a hairline that frames a thing, which base16 has no slot for.
   rule = lib.removePrefix "#" config.lib.graphideTheme.c.rule;
@@ -97,29 +109,6 @@ in
          done <<< "$mice"
         fi
       '')
-      (pkgs.writeShellScriptBin "bwfloat" ''
-             windowtitlev2() {
-          IFS=',' read -r -a args <<< "$1"
-          args[0]="''${args[0]#*>>}"
-
-          if [[ ''${args[1]} == "Extension: (Bitwarden Password Manager) - — LibreWolf" ]]; then
-            ${hyprctl} --batch "\
-              dispatch setfloating address:0x''${args[0]}; \
-              dispatch resizewindowpixel exact 20% 50%, address:0x$\{args[0]}; \
-              dispatch centerwindow; \
-            "
-          fi
-        }
-
-        handle() {
-          case $1 in
-            windowtitlev2\>*) windowtitlev2 "$1" ;;
-          esac
-        }
-
-        ${socat} -U - UNIX-CONNECT:"/$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock" \
-          | while read -r line; do handle "$line"; done
-      '')
       pkgs.grim
       pkgs.slurp
       pkgs.libnotify
@@ -134,16 +123,12 @@ in
         ${pkgs.libnotify}/bin/notify-send -i /tmp/clip.png "Screenshot taken" "Put on clipboard or /tmp/clip.png"
       '')
       (pkgs.writeShellScriptBin "hyprperf" ''
-        HYPRGAMEMODE=$(${hyprctl} -j getoption animations:enabled | ${jq} -r '.int')
-        if [ "$HYPRGAMEMODE" = "1" ] ; then
-            ${hyprctl} --batch "\
-                keyword animations:enabled 0;\
-                keyword decoration:shadow:enabled 0;\
-                keyword decoration:blur:enabled 0;\
-                keyword general:gaps_in 0;\
-                keyword general:gaps_out 0;\
-                keyword general:border_size 1;\
-                keyword decoration:rounding 0"
+        if [ "$(${hyprctl} -j getoption animations:enabled | ${jq} -r '.bool')" = "true" ] ; then
+            ${hyprctl} eval 'hl.config({
+              animations = { enabled = false },
+              decoration = { rounding = 0, shadow = { enabled = false }, blur = { enabled = false } },
+              general = { gaps_in = 0, gaps_out = 0, border_size = 1 },
+            })'
             exit
         fi
         ${hyprctl} reload
@@ -151,21 +136,23 @@ in
       (pkgs.writeShellScriptBin "swapcaps" ''
         HYPRKBOPTIONS=$(${hyprctl} -j getoption input:kb_options | ${jq} -r '.str')
         if [ "$HYPRKBOPTIONS" = "caps:swapescape" ] ; then
-            ${hyprctl} keyword input:kb_options ""
+            ${hyprctl} eval 'hl.config({ input = { kb_options = "" } })'
             exit
         fi
         ${hyprctl} reload
       '')
       (pkgs.writeShellScriptBin "toggle-monocle" ''
+        ${wsLayout}
         read -r ws layout < <(${hyprctl} activeworkspace -j | ${jq} -r '[.name,.tiledLayout]|@tsv')
         if [ "$layout" = "monocle" ]; then
-          ${hyprctl} keyword "workspace name:$ws,layout:master"
+          ws_layout "$ws" master
         else
-          ${hyprctl} keyword "workspace name:$ws,layout:monocle"
+          ws_layout "$ws" monocle
         fi
         rm -f "$XDG_RUNTIME_DIR/hypr-columns/$ws"
       '')
       (pkgs.writeShellScriptBin "hypr-columns" ''
+        ${wsLayout}
         dir="$XDG_RUNTIME_DIR/hypr-columns"
         mkdir -p "$dir"
         read -r ws layout < <(${hyprctl} activeworkspace -j | ${jq} -r '[.name,.tiledLayout]|@tsv')
@@ -177,321 +164,331 @@ in
         next=$((cols + $1))
         case $next in
           1)
-            ${hyprctl} keyword "workspace name:$ws,layout:monocle"
+            ws_layout "$ws" monocle
             rm -f "$dir/$ws"
             ;;
           2)
-            [ "$layout" = "monocle" ] && ${hyprctl} keyword "workspace name:$ws,layout:master"
-            ${hyprctl} dispatch layoutmsg orientationleft
+            [ "$layout" = "monocle" ] && ws_layout "$ws" master
+            ${hyprctl} dispatch 'hl.dsp.layout("orientationleft")'
             echo 2 > "$dir/$ws"
             ;;
           3)
-            ${hyprctl} dispatch layoutmsg orientationcenter
+            ${hyprctl} dispatch 'hl.dsp.layout("orientationcenter")'
             echo 3 > "$dir/$ws"
             ;;
         esac
       '')
-
     ];
-    wayland.windowManager.hyprland = {
-      enable = true;
-      configType = "hyprlang";
-      systemd.variables = [ "--all" ];
-      settings = {
-        monitor = [
-          ",preferred,auto,1.56667"
-          "DP-2,preferred,auto,1.6"
-        ];
-        exec-once = [
+    wayland.windowManager.hyprland =
+      let
+        lua = lib.generators.mkLuaInline;
+        toLua = lib.generators.toLua { multiline = false; };
+        dsp = fn: args: lua "hl.dsp.${fn}(${lib.optionalString (args != null) (toLua args)})";
+        exec = cmd: dsp "exec_cmd" cmd;
+        shell = call: exec "graphide-shell ipc call ${call}";
+        key = keys: "SUPER + ${keys}";
+        bind = keys: dispatcher: { _args = [ keys dispatcher ]; };
+        bindOpts = opts: keys: dispatcher: { _args = [ keys dispatcher opts ]; };
+        repeatLocked = bindOpts { repeating = true; locked = true; };
+        locked = bindOpts { locked = true; };
+        directions = {
+          H = "left";
+          L = "right";
+          K = "up";
+          J = "down";
+        };
+        nudge = {
+          H = { x = -16; y = 0; };
+          L = { x = 16; y = 0; };
+          K = { x = 0; y = -16; };
+          J = { x = 0; y = 16; };
+        };
+        startup = [
           "nmcli radio wifi off && nmcli radio wifi on" # wifi doesn't work without this.
-          "bwfloat"
           "nm-applet"
           "${pkgs.wlsunset}/wlsunset -l 39.103119 -L -84.512016 -t 0 -g 0.7"
           "${pkgs.kdePackages.kdeconnect-kde}/bin/kdeconnect-indicator"
         ];
-        input = {
-          kb_layout = "us";
-          kb_options = "caps:swapescape";
+        rgb = hex: "rgb(${hex})";
+      in
+      {
+        enable = true;
+        configType = "lua";
+        systemd.variables = [ "--all" ];
+        settings = {
+          monitor = [
+            { output = ""; mode = "preferred"; position = "auto"; scale = 1.56667; }
+            { output = "DP-2"; mode = "preferred"; position = "auto"; scale = 1.6; }
+          ];
 
-          touchpad = {
-            natural_scroll = true;
-            disable_while_typing = false;
+          on = [
+            {
+              _args = [
+                "hyprland.start"
+                (lua "function()\n${lib.concatMapStrings (c: "  hl.exec_cmd(${toLua c})\n") startup}end")
+              ];
+            }
+            # Bitwarden's popup opens as a LibreWolf window and only takes its
+            # title after mapping, too late for a window rule.
+            {
+              _args = [
+                "window.title"
+                (lua ''
+                  function(w)
+                    if w.title ~= "Extension: (Bitwarden Password Manager) - — LibreWolf" then return end
+                    local m = w.monitor
+                    hl.dispatch(hl.dsp.window.float({ action = "enable", window = w }))
+                    hl.dispatch(hl.dsp.window.resize({ x = m.width / m.scale * 0.2, y = m.height / m.scale * 0.5, window = w }))
+                    hl.dispatch(hl.dsp.window.center({ window = w }))
+                  end'')
+              ];
+            }
+          ];
+
+          config = {
+            input = {
+              kb_layout = "us";
+              kb_options = "caps:swapescape";
+
+              touchpad = {
+                natural_scroll = true;
+                disable_while_typing = false;
+              };
+            };
+
+            # The brand's frame: a hairline, square, with no shadow or blur. The
+            # shell forces the same (programs.graphide-shell.hyprland.decoration),
+            # so a host without it is framed no differently.
+            # The focused window is the live one, so it alone takes the accent;
+            # the others are framed as the shell frames a panel.
+            decoration = {
+              rounding = 0;
+              shadow.enabled = false;
+              blur.enabled = false;
+            };
+            general = with config.colorScheme.palette; {
+              gaps_in = 6;
+              gaps_out = 12;
+              border_size = 1;
+              col = {
+                active_border = rgb base0C;
+                inactive_border = rgb rule;
+                nogroup_border_active = rgb base0F;
+                nogroup_border = rgb rule;
+              };
+              layout = "master";
+              allow_tearing = false;
+            };
+
+            # A group is a row of titles over a hairline, like the shell's tabs.
+            group = with config.colorScheme.palette; {
+              col = {
+                border_active = rgb base0C;
+                border_inactive = rgb rule;
+                border_locked_active = rgb base0F;
+                border_locked_inactive = rgb base03;
+              };
+              groupbar = {
+                font_family = "EB Garamond";
+                font_weight_active = "medium";
+                font_weight_inactive = "medium";
+                font_size = 13;
+                height = 18;
+                indicator_height = 1;
+                indicator_gap = 2;
+                gaps_in = 6;
+                gaps_out = 0;
+                keep_upper_gap = false;
+                rounding = 0;
+                gradients = false;
+                text_color = rgb base05;
+                text_color_inactive = rgb base04;
+                text_color_locked_active = rgb base05;
+                text_color_locked_inactive = rgb base04;
+                col = {
+                  active = rgb base0C;
+                  inactive = rgb rule;
+                  locked_active = rgb base0F;
+                  locked_inactive = rgb base03;
+                };
+              };
+            };
+
+            animations.enabled = lib.mkDefault true;
+            dwindle.preserve_split = true;
+            gestures.workspace_swipe_forever = true;
+            master.new_on_top = false;
+            debug.disable_scale_checks = true;
+            xwayland.force_zero_scaling = true;
+
+            misc = with config.colorScheme.palette; {
+              disable_hyprland_logo = true;
+              disable_splash_rendering = true;
+              background_color = rgb base00;
+              font_family = "EB Garamond";
+              enable_swallow = false;
+              swallow_regex = "^(Alacritty|kitty|footclient|foot)$";
+            };
           };
-        };
 
-        # The brand's frame: a hairline, square, with no shadow or blur. The
-        # shell forces the same (programs.graphide-shell.hyprland.decoration),
-        # so a host without it is framed no differently.
-        # The focused window is the live one, so it alone takes the accent;
-        # the others are framed as the shell frames a panel.
-        decoration = {
-          rounding = 0;
-          shadow.enabled = false;
-          blur.enabled = false;
-        };
-        general = with config.colorScheme.palette; {
-          gaps_in = 6;
-          gaps_out = 12;
-          border_size = 1;
-          "col.active_border" = "rgb(${base0C})";
-          "col.inactive_border" = "rgb(${rule})";
-          "col.nogroup_border_active" = "rgb(${base0F})";
-          "col.nogroup_border" = "rgb(${rule})";
-          layout = "master";
-          allow_tearing = false;
-        };
+          # The shell's motion (Motion.qml): arrive slowing, leave quickening,
+          # shift for a change of place; nothing overshoots or loops. Speeds are
+          # in tenths of a second: 1.2 quick, 2 move, 2.6 enter, 1.6 exit.
+          curve =
+            lib.mapAttrsToList
+              (name: points: { _args = [ name { type = "bezier"; inherit points; } ]; })
+              {
+                arrive = [ [ 0.05 0.7 ] [ 0.1 1.0 ] ];
+                leave = [ [ 0.3 0.0 ] [ 0.8 0.15 ] ];
+                shift = [ [ 0.2 0.0 ] [ 0.0 1.0 ] ];
+              };
+          animation =
+            let
+              a = leaf: speed: bezier: { inherit leaf speed bezier; enabled = true; };
+              styled = style: anim: anim // { inherit style; };
+            in
+            [
+              (a "global" 2 "shift")
+              (styled "popin 96%" (a "windowsIn" 2.6 "arrive"))
+              (styled "popin 96%" (a "windowsOut" 1.6 "leave"))
+              (a "windowsMove" 2 "shift")
+              (styled "fade" (a "layersIn" 2.6 "arrive"))
+              (styled "fade" (a "layersOut" 1.6 "leave"))
+              (a "fadeIn" 2.6 "arrive")
+              (a "fadeOut" 1.6 "leave")
+              (a "fadeSwitch" 1.2 "arrive")
+              (a "fadeDim" 1.2 "arrive")
+              (a "fadeLayersIn" 2.6 "arrive")
+              (a "fadeLayersOut" 1.6 "leave")
+              (a "border" 1.2 "arrive")
+              ((a "borderangle" 1 "default") // { enabled = false; })
+              (styled "slide" (a "workspaces" 2 "shift"))
+              (styled "slidevert" (a "specialWorkspace" 2 "shift"))
+            ];
 
-        # A group is a row of titles over a hairline, like the shell's tabs.
-        group = with config.colorScheme.palette; {
-          "col.border_active" = "rgb(${base0C})";
-          "col.border_inactive" = "rgb(${rule})";
-          "col.border_locked_active" = "rgb(${base0F})";
-          "col.border_locked_inactive" = "rgb(${base03})";
-          groupbar = {
-            font_family = "EB Garamond";
-            font_weight_active = "medium";
-            font_weight_inactive = "medium";
-            font_size = 13;
-            height = 18;
-            indicator_height = 1;
-            indicator_gap = 2;
-            gaps_in = 6;
-            gaps_out = 0;
-            keep_upper_gap = false;
-            rounding = 0;
-            gradients = false;
-            text_color = "rgb(${base05})";
-            text_color_inactive = "rgb(${base04})";
-            text_color_locked_active = "rgb(${base05})";
-            text_color_locked_inactive = "rgb(${base04})";
-            "col.active" = "rgb(${base0C})";
-            "col.inactive" = "rgb(${rule})";
-            "col.locked_active" = "rgb(${base0F})";
-            "col.locked_inactive" = "rgb(${base03})";
+          gesture = {
+            fingers = 3;
+            direction = "horizontal";
+            action = "workspace";
           };
-        };
 
-        # The shell's motion (Motion.qml): arrive slowing, leave quickening,
-        # shift for a change of place; nothing overshoots or loops. Speeds are
-        # in tenths of a second: 1.2 quick, 2 move, 2.6 enter, 1.6 exit.
-        animations = {
-          enabled = lib.mkDefault true;
-          bezier = [
-            "arrive,0.05,0.7,0.1,1.0"
-            "leave,0.3,0.0,0.8,0.15"
-            "shift,0.2,0.0,0.0,1.0"
+          window_rule =
+            let
+              float = class: { match.class = "^(${class})$"; float = true; };
+              onWorkspace = ws: match: { inherit match; workspace = "${toString ws} silent"; };
+            in
+            [
+              (float "org.gnome.Calculator")
+              (float "org.gnome.Nautilus")
+              (float "org.pulseaudio.pavucontrol")
+              (float "nm-connection-editor")
+              (float "org.gnome.Settings")
+              (float "org.gnome.design.Palette")
+              (float "Color Picker")
+              (float "xdg-desktop-portal")
+              (float "xdg-desktop-portal-gnome")
+              (float "com.github.Aylur.ags")
+              (onWorkspace 5 { title = "^(Signal)$"; })
+              (onWorkspace 8 { class = "^(steam(.*))$"; })
+              (onWorkspace 8 { class = "^(org.prismlauncher.PrismLauncher)$"; })
+              { match.title = "(Bitwarden)"; float = true; }
+              { match.title = "^(TODO)$"; float = true; size = "600 800"; center = true; }
+            ];
+          layer_rule = [
+            { match.namespace = "^(rofi)$"; animation = "slide top"; }
+            { match.namespace = "^(waybar)$"; animation = "slide top"; }
+            { match.namespace = "^(swaync-control-center)$"; animation = "slide right"; }
           ];
-          animation = [
-            "global,1,2,shift"
-            "windowsIn,1,2.6,arrive,popin 96%"
-            "windowsOut,1,1.6,leave,popin 96%"
-            "windowsMove,1,2,shift"
-            "layersIn,1,2.6,arrive,fade"
-            "layersOut,1,1.6,leave,fade"
-            "fadeIn,1,2.6,arrive"
-            "fadeOut,1,1.6,leave"
-            "fadeSwitch,1,1.2,arrive"
-            "fadeDim,1,1.2,arrive"
-            "fadeLayersIn,1,2.6,arrive"
-            "fadeLayersOut,1,1.6,leave"
-            "border,1,1.2,arrive"
-            "borderangle,0"
-            "workspaces,1,2,shift,slide"
-            "specialWorkspace,1,2,shift,slidevert"
-          ];
-        };
 
-        dwindle = {
-          preserve_split = true;
-        };
-
-        gestures = {
-          workspace_swipe_forever = true;
-        };
-        gesture = [
-          "3, horizontal, workspace"
-        ];
-
-        misc = with config.colorScheme.palette; {
-          disable_hyprland_logo = true;
-          disable_splash_rendering = true;
-          background_color = "rgb(${base00})";
-          font_family = "EB Garamond";
-          enable_swallow = false;
-          swallow_regex = "^(Alacritty|kitty|footclient|foot)$";
-        };
-
-        windowrule =
-          let
-            f = regex: "match:class ^(${regex})$, float on";
-            wClass = s: regex: "match:class ^(${regex})$, workspace ${toString s} silent";
-            wTitle = s: regex: "match:title ^(${regex})$, workspace ${toString s} silent";
-          in
-          [
-            (f "org.gnome.Calculator")
-            (f "org.gnome.Nautilus")
-            (f "org.pulseaudio.pavucontrol")
-            (f "nm-connection-editor")
-            (f "org.gnome.Settings")
-            (f "org.gnome.design.Palette")
-            (f "Color Picker")
-            (f "xdg-desktop-portal")
-            (f "xdg-desktop-portal-gnome")
-            (f "com.github.Aylur.ags")
-            (wTitle 5 "Signal")
-            (wClass 8 "steam(.*)")
-            (wClass 8 "org.prismlauncher.PrismLauncher")
-            "match:title (Bitwarden), float on"
-            "match:title ^(TODO)$, float on"
-            "match:title ^(TODO)$, size 600 800"
-            "match:title ^(TODO)$, center on"
-          ];
-        layerrule = [
-          "match:namespace ^(rofi)$, animation slide top"
-          "match:namespace ^(waybar)$, animation slide top"
-          "match:namespace ^(swaync-control-center)$, animation slide right"
-        ];
-
-        "$mainMod" = "SUPER";
-
-        bind = [
-          "$mainMod,Q,exec,kitty"
-          "$mainMod,SPACE,exec,${graphideMaster}"
-          "$mainMod,C,killactive,"
-          "CTRLSHIFT$mainMod,C,exit,"
-          "$mainMod,E,exec,xdg-open '/'"
-          "$mainMod,W,exec,xdg-open 'http://'"
-          "$mainMod,A,exec,pkill aiclip; aiclip"
-          "$mainMod,V,togglefloating,"
-          (if graphideShell then
-            "$mainMod,n,exec,graphide-shell ipc call notifications closeLatest"
-          else "$mainMod,n,exec,swaync-client --close-latest")
-          (if graphideShell then
-            "$mainMod SHIFT,n,exec,graphide-shell ipc call notifications toggle"
-          else "$mainMod SHIFT,n,exec,swaync-client -t")
-          (if graphideShell then
-            "$mainMod,R,exec,graphide-shell ipc call desktop apps"
-          else "$mainMod,R,exec,pkill rofi || rofi -show drun")
-          "$mainMod SHIFT, V, exec, mullvad reconnect"
-          (lib.mkIf graphideShell
-            "$mainMod SHIFT,D,exec,graphide-shell ipc call desktop desktops")
-          (lib.mkIf graphideShell
-            "$mainMod SHIFT,U,exec,graphide-shell ipc call desktop accounts")
-          (lib.mkIf graphideShell
-            "$mainMod,Y,exec,graphide-shell ipc call desktop artifacts")
-          (lib.mkIf graphideShell
-            "$mainMod,T,exec,graphide-shell ipc call desktop pomodoro")
-          (lib.mkIf graphideShell
-            "$mainMod SHIFT,P,exec,graphide-shell ipc call plates pick")
-          "$mainMod,H,movefocus,l"
-          "$mainMod,L,movefocus,r"
-          "$mainMod,K,movefocus,u"
-          "$mainMod,J,movefocus,d"
-          "$mainMod SHIFT,H,movewindoworgroup,l"
-          "$mainMod SHIFT,L,movewindoworgroup,r"
-          "$mainMod SHIFT,K,movewindoworgroup,u"
-          "$mainMod SHIFT,J,movewindoworgroup,d"
-          "$mainMod,S,togglespecialworkspace,magic"
-          "$mainMod SHIFT,S,movetoworkspace,special:magic"
-          "SHIFT$mainMod,t,exec,todo"
-          "$mainMod,mouse_down,workspace,e+1"
-          "$mainMod,mouse_up,workspace,e-1"
-          ",Print,exec,sshot"
-          "CTRLSHIFT$mainMod,S,exec,qshot"
-          "$mainMod,F11,fullscreen,0"
-          "$mainMod,M,exec,toggle-monocle"
-          (lib.mkIf (config.telemetry.enable or false)
-            "$mainMod SHIFT,M,exec,telem-mark-menu")
-          "$mainMod,I,layoutmsg,addmaster"
-          "$mainMod,D,layoutmsg,removemaster"
-          "CTRL$mainMod,I,exec,hypr-columns 1"
-          "CTRL$mainMod,D,exec,hypr-columns -1"
-          "CTRL$mainMod,F11,fullscreenstate,2"
-          "$mainMod,p,pin,"
-          "$mainMod CTRL,s,exec,grimblast copy area"
-          (if graphideShell then
-            "$mainMod,b,exec,graphide-shell ipc call desktop toggleBar"
-          else "$mainMod,b,exec,pkill waybar || waybar")
-          (lib.mkIf graphideShell
-            "$mainMod SHIFT,b,exec,graphide-shell ipc call desktop toggleWidgets")
-          "$mainMod,G,togglegroup"
-          "$mainMod,f1,exec,hyprperf"
-          "$mainMod,f2,exec,swapcaps"
-          "$mainMod CTRL,Y,exec,systemctl start prochot-clear"
-          "$mainMod,1,workspace,1"
-          "$mainMod,2,workspace,2"
-          "$mainMod,3,workspace,3"
-          "$mainMod,4,workspace,4"
-          "$mainMod,5,workspace,5"
-          "$mainMod,6,workspace,6"
-          "$mainMod,7,workspace,7"
-          "$mainMod,8,workspace,8"
-          "$mainMod,9,workspace,9"
-          "$mainMod,0,workspace,10"
-          "$mainMod,comma,focusmonitor,+1"
-          "$mainMod,period,focusmonitor,-1"
-          "$mainMod SHIFT,1,movetoworkspacesilent,1"
-          "$mainMod SHIFT,2,movetoworkspacesilent,2"
-          "$mainMod SHIFT,3,movetoworkspacesilent,3"
-          "$mainMod SHIFT,4,movetoworkspacesilent,4"
-          "$mainMod SHIFT,5,movetoworkspacesilent,5"
-          "$mainMod SHIFT,6,movetoworkspacesilent,6"
-          "$mainMod SHIFT,7,movetoworkspacesilent,7"
-          "$mainMod SHIFT,8,movetoworkspacesilent,8"
-          "$mainMod SHIFT,9,movetoworkspacesilent,9"
-          "$mainMod SHIFT,0,movetoworkspacesilent,10"
-          "$mainMod SHIFT,comma,movewindow,mon:+1"
-          "$mainMod SHIFT,period,movewindow,mon:-1"
-          "$mainMod ALT,1,changegroupactive,1"
-          "$mainMod ALT,2,changegroupactive,2"
-          "$mainMod ALT,3,changegroupactive,3"
-          "$mainMod ALT,4,changegroupactive,4"
-          "$mainMod ALT,5,changegroupactive,5"
-          "$mainMod ALT,6,changegroupactive,6"
-          "$mainMod ALT,7,changegroupactive,7"
-          "$mainMod ALT,8,changegroupactive,8"
-          "$mainMod ALT,9,changegroupactive,9"
-          "$mainMod ALT,0,changegroupactive,10"
-          "$mainMod SHIFT,<,exec, ${playerctl} previous"
-          "$mainMod SHIFT,>,exec, ${playerctl} next"
-        ];
-        bindle = [
-          ",XF86MonBrightnessUp,   exec, ${brightnessctl} set +5%; devbright"
-          ",XF86MonBrightnessDown, exec, ${brightnessctl} set  5%-; devbright"
-          ",XF86AudioRaiseVolume,  exec, ${pactl} set-sink-volume @DEFAULT_SINK@ +5%"
-          ",XF86AudioLowerVolume,  exec, ${pactl} set-sink-volume @DEFAULT_SINK@ -5%"
-          "CTRL $mainMod,H,resizeactive,-16 0"
-          "CTRL $mainMod,L,resizeactive,16 0"
-          "CTRL $mainMod,K,resizeactive,0 -16"
-          "CTRL $mainMod,J,resizeactive,0 16"
-          "SHIFT$mainMod,J,moveactive,0 16"
-          "SHIFT$mainMod,K,moveactive,0 -16"
-          "SHIFT$mainMod,H,moveactive,-16 0"
-          "SHIFT$mainMod,L,moveactive,16 0"
-        ];
-        bindl = [
-          ",XF86AudioPlay,    exec, ${playerctl} play-pause"
-          ",XF86AudioStop,    exec, ${playerctl} pause"
-          ",XF86AudioPause,   exec, ${playerctl} pause"
-          ",XF86AudioPrev,    exec, ${playerctl} previous"
-          ",XF86AudioNext,    exec, ${playerctl} next"
-          ",XF86AudioMicMute, exec, ${pactl} set-source-mute @DEFAULT_SOURCE@ toggle"
-        ];
-        bindm = [
-          "$mainMod,mouse:272,movewindow"
-          "$mainMod,mouse:273,resizewindow"
-        ];
-
-        master = {
-          new_on_top = false;
-        };
-        debug = {
-          disable_scale_checks = true;
-        };
-        xwayland = {
-          force_zero_scaling = true;
+          bind =
+            [
+              (bind (key "Q") (exec "kitty"))
+              (bind (key "SPACE") (exec "${graphideMaster}"))
+              (bind (key "C") (dsp "window.close" null))
+              (bind (key "CTRL + SHIFT + C") (dsp "exit" null))
+              (bind (key "E") (exec "xdg-open '/'"))
+              (bind (key "W") (exec "xdg-open 'http://'"))
+              (bind (key "A") (exec "pkill aiclip; aiclip"))
+              (bind (key "V") (dsp "window.float" { action = "toggle"; }))
+              (bind (key "N") (if graphideShell then shell "notifications closeLatest" else exec "swaync-client --close-latest"))
+              (bind (key "SHIFT + N") (if graphideShell then shell "notifications toggle" else exec "swaync-client -t"))
+              (bind (key "R") (if graphideShell then shell "desktop apps" else exec "pkill rofi || rofi -show drun"))
+              (bind (key "SHIFT + V") (exec "mullvad reconnect"))
+            ]
+            ++ lib.optionals graphideShell [
+              (bind (key "SHIFT + D") (shell "desktop desktops"))
+              (bind (key "SHIFT + U") (shell "desktop accounts"))
+              (bind (key "Y") (shell "desktop artifacts"))
+              (bind (key "T") (shell "desktop pomodoro"))
+              (bind (key "SHIFT + P") (shell "plates pick"))
+            ]
+            ++ lib.mapAttrsToList (k: direction: bind (key k) (dsp "focus" { inherit direction; })) directions
+            ++ lib.mapAttrsToList (k: direction: bind (key "SHIFT + ${k}") (dsp "window.move" { inherit direction; group_aware = true; })) directions
+            ++ [
+              (bind (key "S") (lua ''hl.dsp.workspace.toggle_special("magic")''))
+              (bind (key "SHIFT + S") (dsp "window.move" { workspace = "special:magic"; }))
+              (bind (key "SHIFT + T") (exec "todo"))
+              (bind (key "mouse_down") (dsp "focus" { workspace = "e+1"; }))
+              (bind (key "mouse_up") (dsp "focus" { workspace = "e-1"; }))
+              (bind "Print" (exec "sshot"))
+              (bind (key "CTRL + SHIFT + S") (exec "qshot"))
+              (bind (key "F11") (dsp "window.fullscreen" { mode = "fullscreen"; }))
+              (bind (key "M") (exec "toggle-monocle"))
+            ]
+            ++ lib.optional (config.telemetry.enable or false) (bind (key "SHIFT + M") (exec "telem-mark-menu"))
+            ++ [
+              (bind (key "I") (lua ''hl.dsp.layout("addmaster")''))
+              (bind (key "D") (lua ''hl.dsp.layout("removemaster")''))
+              (bind (key "CTRL + I") (exec "hypr-columns 1"))
+              (bind (key "CTRL + D") (exec "hypr-columns -1"))
+              (bind (key "CTRL + F11") (dsp "window.fullscreen_state" { internal = 2; client = 0; action = "toggle"; }))
+              (bind (key "P") (dsp "window.pin" null))
+              (bind (key "CTRL + S") (exec "grimblast copy area"))
+              (bind (key "B") (if graphideShell then shell "desktop toggleBar" else exec "pkill waybar || waybar"))
+            ]
+            ++ lib.optionals graphideShell [
+              (bind (key "SHIFT + B") (shell "desktop toggleWidgets"))
+            ]
+            ++ [
+              (bind (key "G") (dsp "group.toggle" null))
+              (bind (key "F1") (exec "hyprperf"))
+              (bind (key "F2") (exec "swapcaps"))
+              (bind (key "CTRL + Y") (exec "systemctl start prochot-clear"))
+              (bind (key "comma") (dsp "focus" { monitor = "+1"; }))
+              (bind (key "period") (dsp "focus" { monitor = "-1"; }))
+              (bind (key "SHIFT + comma") (dsp "window.move" { monitor = "+1"; }))
+              (bind (key "SHIFT + period") (dsp "window.move" { monitor = "-1"; }))
+            ]
+            ++ lib.concatMap
+              (i:
+                let
+                  k = toString (lib.mod i 10);
+                in
+                [
+                  (bind (key k) (dsp "focus" { workspace = i; }))
+                  (bind (key "SHIFT + ${k}") (dsp "window.move" { workspace = i; follow = false; }))
+                  (bind (key "ALT + ${k}") (dsp "group.active" { index = i; }))
+                ])
+              (lib.range 1 10)
+            ++ [
+              (repeatLocked "XF86MonBrightnessUp" (exec "${brightnessctl} set +5%; devbright"))
+              (repeatLocked "XF86MonBrightnessDown" (exec "${brightnessctl} set  5%-; devbright"))
+              (repeatLocked "XF86AudioRaiseVolume" (exec "${pactl} set-sink-volume @DEFAULT_SINK@ +5%"))
+              (repeatLocked "XF86AudioLowerVolume" (exec "${pactl} set-sink-volume @DEFAULT_SINK@ -5%"))
+            ]
+            ++ lib.mapAttrsToList (k: d: repeatLocked (key "CTRL + ${k}") (dsp "window.resize" (d // { relative = true; }))) nudge
+            ++ lib.mapAttrsToList (k: d: repeatLocked (key "SHIFT + ${k}") (dsp "window.move" (d // { relative = true; }))) nudge
+            ++ [
+              (locked "XF86AudioPlay" (exec "${playerctl} play-pause"))
+              (locked "XF86AudioStop" (exec "${playerctl} pause"))
+              (locked "XF86AudioPause" (exec "${playerctl} pause"))
+              (locked "XF86AudioPrev" (exec "${playerctl} previous"))
+              (locked "XF86AudioNext" (exec "${playerctl} next"))
+              (locked "XF86AudioMicMute" (exec "${pactl} set-source-mute @DEFAULT_SOURCE@ toggle"))
+              (bindOpts { mouse = true; } (key "mouse:272") (dsp "window.drag" null))
+              (bindOpts { mouse = true; } (key "mouse:273") (dsp "window.resize" null))
+            ];
         };
       };
-    };
   };
 }

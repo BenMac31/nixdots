@@ -3,17 +3,33 @@
 {
   config = lib.mkIf config.programs.ssh.enable {
     programs.ssh = {
+      enableDefaultConfig = false;
       extraConfig = ''
         AddKeysToAgent yes
         IdentitiesOnly yes
       '';
 
-      # XiaServer accepts only the voxi key, for graphide-build. IdentitiesOnly
-      # offers an agent key only where a block names it.
-      matchBlocks.xiaserver = {
-        host = "xiaserver xiaserver.tail028f45.ts.net 100.96.50.71 10.0.0.35 10.0.0.100";
-        user = "graphide-build";
-        identityFile = "~/.ssh/id_ed25519_voxi";
+      settings = {
+        "*" = {
+          ForwardAgent = false;
+          AddKeysToAgent = "no";
+          Compression = false;
+          ServerAliveInterval = 0;
+          ServerAliveCountMax = 3;
+          HashKnownHosts = false;
+          UserKnownHostsFile = "~/.ssh/known_hosts";
+          ControlMaster = "no";
+          ControlPath = "~/.ssh/master-%r@%n:%p";
+          ControlPersist = "no";
+        };
+
+        # XiaServer accepts only the voxi key, for graphide-build. IdentitiesOnly
+        # offers an agent key only where a block names it.
+        xiaserver = {
+          header = "Host xiaserver xiaserver.tail028f45.ts.net 100.96.50.71 10.0.0.35 10.0.0.100";
+          User = "graphide-build";
+          IdentityFile = "~/.ssh/id_ed25519_voxi";
+        };
       };
     };
 

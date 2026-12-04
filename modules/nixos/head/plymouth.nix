@@ -40,7 +40,6 @@ let
 in
 {
   boot = lib.mkIf config.boot.plymouth.enable {
-    initrd.systemd.enable = true;
     plymouth = {
       theme = "graphide";
       themePackages = [ theme ];

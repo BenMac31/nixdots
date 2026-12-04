@@ -2,7 +2,9 @@
 , python3
 , alsa-lib, at-spi2-atk, at-spi2-core, cairo, cups, dbus, expat, glib, gtk3
 , libdrm, libgbm, libnotify, libsecret, libuuid, libxkbcommon, mesa, nspr, nss
-, pango, systemd, libGL, vulkan-loader, xdg-utils, xorg
+, pango, systemd, libGL, vulkan-loader, xdg-utils
+, libx11, libxcomposite, libxdamage, libxext, libxfixes, libxrandr
+, libxscrnsaver, libxtst, libxcb, libxshmfence
 
 # Inline ./vim-composer.js into the renderer, giving the chat composer vim
 # modes. T3's own keybinding layer cannot do this: a binding is one key plus
@@ -66,8 +68,8 @@ stdenv.mkDerivation rec {
     alsa-lib at-spi2-atk at-spi2-core cairo cups dbus expat glib gtk3 libdrm
     libgbm libnotify libsecret libuuid libxkbcommon mesa nspr nss pango
     stdenv.cc.cc.lib systemd vulkan-loader
-    xorg.libX11 xorg.libXcomposite xorg.libXdamage xorg.libXext xorg.libXfixes
-    xorg.libXrandr xorg.libXScrnSaver xorg.libXtst xorg.libxcb xorg.libxshmfence
+    libx11 libxcomposite libxdamage libxext libxfixes
+    libxrandr libxscrnsaver libxtst libxcb libxshmfence
   ];
 
   dontWrapGApps = true;

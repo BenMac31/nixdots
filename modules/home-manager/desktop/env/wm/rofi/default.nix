@@ -35,7 +35,7 @@ in
     };
     rofi = {
       package = pkgs.rofi;
-      extraConfig = {
+      settings = {
         modi = "drun,filebrowser,run";
         show-icons = true;
         icon-theme = config.gtk.iconTheme.name;

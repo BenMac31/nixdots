@@ -2,11 +2,11 @@
   description = "Ben's NixOS and Home Manager configurations";
 
   inputs = {
-    nixpkgs.url = "github:nixos/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:nixos/nixpkgs/nixos-26.11";
     nixpkgs-unstable.url = "github:nixos/nixpkgs/nixos-unstable";
     nixpkgs-master.url = "github:nixos/nixpkgs/master";
     home-manager = {
-      url = "github:nix-community/home-manager/release-26.05";
+      url = "github:nix-community/home-manager/release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     lanzaboote = {
@@ -45,12 +45,6 @@
             unfree = unfree nixpkgs;
             unstable.unfree = unfree inputs.nixpkgs-unstable;
             master.unfree = unfree inputs.nixpkgs-master;
-            quickshell = prev.quickshell.overrideAttrs (old: {
-              patches = (old.patches or [ ]) ++ prev.lib.optional (old.version == "0.3.0") ./pkgs/quickshell-fileview-watcher.patch;
-            });
-            hyprland = prev.hyprland.overrideAttrs (old: {
-              patches = (old.patches or [ ]) ++ prev.lib.optional (old.version == "0.55.4") ./pkgs/hyprland-update-workspace-layouts-copy.patch;
-            });
             waybar-pomodoro = prev.callPackage ./pkgs/waybar-module-pomodoro.nix { inherit inputs; };
             ridge = prev.callPackage ./pkgs/ridge.nix { };
             ubuntu-vm = prev.callPackage ./pkgs/ubuntu-vm.nix { };

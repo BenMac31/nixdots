@@ -50,7 +50,7 @@ in
         };
       };
     };
-    programs.zsh.shellAliases.stardewmacro = lib.mkIf osConfig.programs.hyprland.enable "hyprctl keyword bind ',mouse:276,exec,env YDOTOOL_SOCKET=/run/user/1000/.$ ydotool key 54:1 111:1 19:1 19:0 54:0 111:0' && ${ydotoold}";
+    programs.zsh.shellAliases.stardewmacro = lib.mkIf osConfig.programs.hyprland.enable "hyprctl eval 'hl.bind(\"mouse:276\", hl.dsp.exec_cmd(\"env YDOTOOL_SOCKET=/run/user/1000/.$ ydotool key 54:1 111:1 19:1 19:0 54:0 111:0\"))' && ${ydotoold}";
   };
 }
 

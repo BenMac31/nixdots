@@ -9,12 +9,12 @@
     home.packages = [ pkgs.ubuntu-vm ];
 
     # `ssh ubuntu-vm` and scp/rsync to it, once `ubuntu-vm start` is up.
-    programs.ssh.matchBlocks.ubuntu-vm = {
-      hostname = "127.0.0.1";
-      port = 2222;
-      user = "ubuntu";
-      identityFile = "~/.local/share/vms/ubuntu/id_ed25519";
-      extraOptions.UserKnownHostsFile = "~/.local/share/vms/ubuntu/known_hosts";
+    programs.ssh.settings.ubuntu-vm = {
+      HostName = "127.0.0.1";
+      Port = 2222;
+      User = "ubuntu";
+      IdentityFile = "~/.local/share/vms/ubuntu/id_ed25519";
+      UserKnownHostsFile = "~/.local/share/vms/ubuntu/known_hosts";
     };
   };
 }

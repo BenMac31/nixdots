@@ -9,6 +9,7 @@
   ];
   programs.zsh = {
     enable = true;
+    dotDir = config.home.homeDirectory;
     history = {
       extended = true;
       ignoreAllDups = true;

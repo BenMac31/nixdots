@@ -33,7 +33,9 @@
       topic = "mail";
     };
     youHaveMail = {
-      enable = true;
+      # nixpkgs 26.11 dropped you-have-mail-cli (archived upstream), and no
+      # account was ever added, so the observer only ever idled.
+      enable = false;
       # TODO: add the Proton address to watch, then run `you-have-mail-setup`.
       accounts = [ ];
       ntfy = [{

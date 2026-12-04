@@ -66,9 +66,9 @@
 
     xserver.enable = true;
     desktopManager.gnome.enable = true;
-    logind = {
-      lidSwitch = "hibernate";
-      lidSwitchExternalPower = "hibernate";
+    logind.settings.Login = {
+      HandleLidSwitch = "hibernate";
+      HandleLidSwitchExternalPower = "hibernate";
     };
     # UPower's stock policy acts at 2% with a hybrid sleep. The Framework EC
     # cuts power before 2% under load, so the box died instead of sleeping.
@@ -105,7 +105,6 @@
   boot.extraModulePackages = with config.boot.kernelPackages; [
     v4l2loopback
   ];
-  boot.initrd.systemd.enable = true;
 
   home-manager = {
     users."greencheetah" = import ../laptop/home.nix;

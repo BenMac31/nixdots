@@ -21,7 +21,7 @@ in
         pulse.enable = true;
       };
     };
-    hardware.pulseaudio.enable = false;
+    services.pulseaudio.enable = false;
     # home-manager can't write /etc/pam.d. fprintAuth off so typing a password
     # never waits on the reader; hyprlock talks to fprintd directly instead.
     security.pam.services.hyprlock = lib.mkIf config.programs.hyprland.enable {

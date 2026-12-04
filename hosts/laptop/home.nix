@@ -46,7 +46,10 @@
 
 
   programs = {
-    password-store.enable = true;
+    password-store = {
+      enable = true;
+      settings.PASSWORD_STORE_DIR = "${config.xdg.dataHome}/password-store";
+    };
     rbw.enable = true;
   };
   home.stateVersion = "23.11"; # Do not change

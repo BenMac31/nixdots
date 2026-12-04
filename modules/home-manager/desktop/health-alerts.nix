@@ -343,7 +343,7 @@ in
       Install.WantedBy = [ "timers.target" ];
     };
 
-    programs.zsh.initExtra = lib.mkIf config.programs.zsh.enable (
+    programs.zsh.initContent = lib.mkIf config.programs.zsh.enable (
       lib.mkAfter /*bash*/ ''
         system_health_cache="$HOME/.cache/system-health"
         if [[ -d "$system_health_cache" ]]; then

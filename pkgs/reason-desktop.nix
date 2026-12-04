@@ -1,7 +1,9 @@
 { lib, stdenv, fetchurl, dpkg, autoPatchelfHook, makeShellWrapper, wrapGAppsHook3
 , alsa-lib, at-spi2-atk, at-spi2-core, cairo, cups, dbus, expat, glib, gtk3
 , libdrm, libgbm, libnotify, libsecret, libuuid, libxkbcommon, mesa, nspr, nss
-, pango, systemd, libGL, vulkan-loader, xdg-utils, xorg
+, pango, systemd, libGL, vulkan-loader, xdg-utils
+, libx11, libxcomposite, libxdamage, libxext, libxfixes, libxrandr
+, libxscrnsaver, libxtst, libxcb, libxshmfence
 }:
 
 stdenv.mkDerivation rec {
@@ -18,8 +20,8 @@ stdenv.mkDerivation rec {
   buildInputs = [
     alsa-lib at-spi2-atk at-spi2-core cairo cups dbus expat glib gtk3 libdrm
     libgbm libnotify libsecret libuuid libxkbcommon mesa nspr nss pango
-    xorg.libX11 xorg.libXcomposite xorg.libXdamage xorg.libXext xorg.libXfixes
-    xorg.libXrandr xorg.libXScrnSaver xorg.libXtst xorg.libxcb xorg.libxshmfence
+    libx11 libxcomposite libxdamage libxext libxfixes
+    libxrandr libxscrnsaver libxtst libxcb libxshmfence
   ];
 
   dontWrapGApps = true;

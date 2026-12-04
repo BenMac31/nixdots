@@ -51,9 +51,13 @@ in
       };
     };
 
+    systemd.services.mautrix-discord = lib.mkIf cfg.discord.enable {
+      wants = [ "continuwuity.service" "postgresql.service" ];
+      after = [ "continuwuity.service" "postgresql.service" ];
+    };
+
     services.mautrix-discord = lib.mkIf cfg.discord.enable {
       enable = true;
-      serviceDependencies = [ "continuwuity.service" "postgresql.service" ];
 
       # homeserver and appservice are types.attrs: a definition replaces the
       # upstream default outright rather than merging into it, so both are

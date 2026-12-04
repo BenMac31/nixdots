@@ -193,6 +193,7 @@ in {
 
       # A plain arrow with a square tip, in the ground's text ink.
       home.pointerCursor = {
+        enable = true;
         package = pkgs.bibata-cursors;
         name = if dark then "Bibata-Original-Ice" else "Bibata-Original-Classic";
         gtk.enable = true;
