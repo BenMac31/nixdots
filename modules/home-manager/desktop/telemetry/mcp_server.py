@@ -133,15 +133,93 @@ TOOLS = [
         },
     },
     {
-        "name": "telemetry_mark",
-        "description": "Log a lightweight timestamped personal marker (e.g. tag='meds', 'stuck', 'walk', 'low-sleep') with optional note.",
+        "name": "telemetry_packet",
+        "description": (
+            "Single-call comprehensive telemetry bundle combining strategic audit (with wall-clock reconciliation), "
+            "hourly activity/evdev/T3/Comms table, >15m gaps + calendar mic-check + suggested gap questions, "
+            "detailed Comms Hub breakdown, markers, and T3 summary. Start daily reviews with this + telemetry_slices."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "tag": {"type": "string", "description": "Short tag (e.g. meds, stuck, walk, meeting)."},
-                "note": {"type": "string", "description": "Optional short note."},
+                **WINDOW_PROPS,
+                "no_llm": {"type": "boolean", "description": "Skip Tier 2 LLM triage inside audit."},
+                "min_gap_minutes": {"type": "number", "description": "Minimum AFK/sensor gap duration in minutes (default 15)."},
+                "format": {"type": "string", "enum": ["markdown", "json"], "description": "Output format (default json)."},
             },
-            "required": ["tag"],
+        },
+    },
+    {
+        "name": "telemetry_slices",
+        "description": (
+            "Export N chronological Markdown slice files interleaving T3 top-level user+assistant transcripts, "
+            "5-minute ActivityWatch + evdev input cadence blocks, Comms Hub events, and markers. "
+            "Returns a manifest of file paths ready to hand directly to parallel worker delegates."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **WINDOW_PROPS,
+                "out": {"type": "string", "description": "Output directory path (default /tmp/telem-slices)."},
+                "n": {"type": "integer", "description": "Number of chronological slices (default 4)."},
+                "max_chars": {"type": "integer", "description": "Max characters per T3 message excerpt (default 1200)."},
+            },
+        },
+    },
+    {
+        "name": "telemetry_hourly",
+        "description": (
+            "Unified hourly table joining desktop active minutes, evdev keystrokes/kpm/clicks, "
+            "T3 human prompts (desktop vs mobile), T3 agent minutes, and Comms Hub drafts created/sent/scheduled/rejected."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **WINDOW_PROPS,
+                "format": {"type": "string", "enum": ["markdown", "json"], "description": "Output format (default json)."},
+            },
+        },
+    },
+    {
+        "name": "telemetry_gaps",
+        "description": (
+            "Detect every >15m AFK/locked/sleep/sensor-gap block, cross-check calendar events against laptop mic activity "
+            "(flagging no_mic_detected), list mobile T3 prompts inside AFK gaps, list markers, and emit suggested batched questions."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **WINDOW_PROPS,
+                "min_minutes": {"type": "number", "description": "Minimum gap duration in minutes (default 15)."},
+                "format": {"type": "string", "enum": ["markdown", "json"], "description": "Output format (default json)."},
+            },
+        },
+    },
+    {
+        "name": "telemetry_comms",
+        "description": (
+            "Detailed Comms Hub breakdown: outbound drafts by status (sent/scheduled/rejected/pending_approval), "
+            "hourly draft creation/send curve, outbound raw_events grouped by recipient domain (prospect vs vendor/ops vs internal), "
+            "inbound counts, and calendar events."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **WINDOW_PROPS,
+                "format": {"type": "string", "enum": ["markdown", "json"], "description": "Output format (default json)."},
+            },
+        },
+    },
+    {
+        "name": "telemetry_mark",
+        "description": "Log a lightweight timestamped personal marker (e.g. tag='meds', 'wake', 'p0', 'outreach-manual', 'stuck', 'walk') with optional note, or list today's markers.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "tag": {"type": "string", "description": "Short tag (e.g. meds, wake, p0, outreach-manual, stuck, walk)."},
+                "note": {"type": "string", "description": "Optional short note (e.g. '20mg', 'Demo Day merch', '+3 YC messages')."},
+                "list": {"type": "boolean", "description": "List today's markers instead of logging a new one."},
+            },
         },
     },
     {
@@ -232,10 +310,50 @@ def call_tool(name: str, args: dict) -> dict:
         _append_window_args(cmd, args)
         if args.get("min_minutes") is not None:
             cmd += ["--min-minutes", str(float(args["min_minutes"]))]
+    elif name == "telemetry_packet":
+        cmd = ["packet"]
+        _append_window_args(cmd, args)
+        if args.get("no_llm"):
+            cmd.append("--no-llm")
+        if args.get("min_gap_minutes") is not None:
+            cmd += ["--min-gap-minutes", str(float(args["min_gap_minutes"]))]
+        if args.get("format", "json") == "json":
+            cmd.append("--json")
+    elif name == "telemetry_slices":
+        cmd = ["slices", "--json"]
+        _append_window_args(cmd, args)
+        if args.get("out"):
+            cmd += ["--out", str(args["out"])]
+        if args.get("n") is not None:
+            cmd += ["--n", str(int(args["n"]))]
+        if args.get("max_chars") is not None:
+            cmd += ["--max-chars", str(int(args["max_chars"]))]
+    elif name == "telemetry_hourly":
+        cmd = ["hourly"]
+        _append_window_args(cmd, args)
+        if args.get("format", "json") == "json":
+            cmd.append("--json")
+    elif name == "telemetry_gaps":
+        cmd = ["gaps"]
+        _append_window_args(cmd, args)
+        if args.get("min_minutes") is not None:
+            cmd += ["--min-minutes", str(float(args["min_minutes"]))]
+        if args.get("format", "json") == "json":
+            cmd.append("--json")
+    elif name == "telemetry_comms":
+        cmd = ["comms"]
+        _append_window_args(cmd, args)
+        if args.get("format", "json") == "json":
+            cmd.append("--json")
     elif name == "telemetry_mark":
-        cmd = ["mark", "--json", str(args["tag"])]
-        if args.get("note"):
-            cmd.append(str(args["note"]))
+        if args.get("list"):
+            cmd = ["mark", "--list", "--json"]
+        else:
+            if not args.get("tag"):
+                return {"isError": True, "content": [{"type": "text", "text": "telemetry_mark requires tag unless list=true"}]}
+            cmd = ["mark", "--json", str(args["tag"])]
+            if args.get("note"):
+                cmd.append(str(args["note"]))
     elif name == "telemetry_sql":
         limit = min(500, max(1, int(args.get("limit") or 100)))
         cmd = ["sql", str(args["query"]), "--db", str(args.get("db") or "t3"), "--limit", str(limit)]

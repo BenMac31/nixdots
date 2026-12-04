@@ -52,6 +52,13 @@ TANGENTIAL_INFRA_HINTS = (
     "personal telemetry",
 )
 
+CRITICAL_OUTREACH_DOMAINS = (
+    "ben-comms-hub.prairiedog-galaxy.ts.net",
+    "qm.ycombinator.com",
+    "messages.ycombinator.com",
+    "bookface.ycombinator.com",
+)
+
 DRIFT_DOMAINS = (
     "x.com",
     "twitter.com",
@@ -165,7 +172,17 @@ def _tier1_classify(unit: dict) -> dict | None:
     title = str(unit.get("title") or "").lower()
     domain = str(unit.get("domain") or "").lower()
     category = str(unit.get("category") or "").lower()
+    has_prompts = int(unit.get("prompt_count") or 0) > 0 or bool(unit.get("first_prompts") or unit.get("last_prompts"))
     blob = f"{proj} {repo} {cwd} {title}"
+
+    if domain and any(domain == d or domain.endswith("." + d) for d in CRITICAL_OUTREACH_DOMAINS):
+        return {
+            "bucket": "critical",
+            "confidence": 0.95,
+            "reason": f"Core outreach / YC founder comms tool ({domain})",
+            "tier": "tier1",
+            "model": "",
+        }
 
     if category in ("drift", "gaming") or (domain and any(domain == d or domain.endswith("." + d) for d in DRIFT_DOMAINS)):
         return {
@@ -176,18 +193,28 @@ def _tier1_classify(unit: dict) -> dict | None:
             "model": "",
         }
 
-    # If a thread was accidentally opened in a personal workspace like `mic` but
-    # explicitly titles itself around outbound/Graphide/investor work, let Tier 2 LLM judge it.
-    company_title_override = any(k in title for k in ("outbound", "outreach", "graphide", "investor", "fundrais", "customer"))
-    if (proj == "mic" and not company_title_override) or category == "off-task" or any(h in blob for h in OFF_TASK_HINTS):
-        if not (proj == "mic" and company_title_override):
-            return {
-                "bucket": "off-task",
-                "confidence": 0.98,
-                "reason": f"Personal side project or non-Graphide repo ({unit.get('project') or unit.get('repo') or 'matched path'})",
-                "tier": "tier1",
-                "model": "",
-            }
+    # Drop the hard `mic` Tier-1 off-task short-circuit whenever any prompt exists so
+    # Tier-2 LLM judges customer/Graphide work opened in the wrong workspace by actual prompt text.
+    is_mic_only = proj == "mic" or repo == "mic" or "/projects/mic" in cwd or "projects/mic" in cwd
+    non_mic_off_task = any(
+        h in blob for h in OFF_TASK_HINTS if h not in ("/projects/mic", "projects/mic")
+    )
+    if non_mic_off_task or (category == "off-task" and not (is_mic_only and has_prompts)):
+        return {
+            "bucket": "off-task",
+            "confidence": 0.98,
+            "reason": f"Personal side project or non-Graphide repo ({unit.get('project') or unit.get('repo') or 'matched path'})",
+            "tier": "tier1",
+            "model": "",
+        }
+    if is_mic_only and not has_prompts:
+        return {
+            "bucket": "off-task",
+            "confidence": 0.92,
+            "reason": "Non-prompt activity in personal workspace (mic)",
+            "tier": "tier1",
+            "model": "",
+        }
 
     if category == "infra-overhead" or any(h in blob for h in TANGENTIAL_INFRA_HINTS):
         return {
@@ -201,14 +228,27 @@ def _tier1_classify(unit: dict) -> dict | None:
     return None
 
 
-def _heuristic_fallback(unit: dict) -> dict:
+def _heuristic_fallback(unit: dict, p0_markers: list[str] | None = None) -> dict:
     blob = " ".join([
         str(unit.get("project") or ""),
         str(unit.get("repo") or ""),
         str(unit.get("title") or ""),
+        " ".join(str(t) for t in (unit.get("titles_seen") or [])[:5]),
         " ".join(unit.get("first_prompts") or []),
         " ".join(unit.get("last_prompts") or []),
     ]).lower()
+
+    if p0_markers:
+        for marker in p0_markers:
+            tokens = [tok for tok in re.findall(r"[a-z0-9]{3,}", marker.lower()) if tok not in ("the", "and", "for", "today", "deadline")]
+            if tokens and any(tok in blob for tok in tokens):
+                return {
+                    "bucket": "critical",
+                    "confidence": 0.75,
+                    "reason": f"Matched today's P0 marker ({marker[:60]})",
+                    "tier": "fallback",
+                    "model": "",
+                }
 
     critical_kw = (
         "outbound", "outreach", "prospect", "customer", "investor", "fundrais",
@@ -260,7 +300,7 @@ def _call_llm_batch(
 
     compact_units = []
     for u in batch:
-        compact_units.append({
+        item = {
             "unit_id": u["unit_id"],
             "source": u.get("source", ""),
             "project": u.get("project") or u.get("repo") or "",
@@ -269,7 +309,11 @@ def _call_llm_batch(
             "last_prompts": [str(p)[:220] for p in (u.get("last_prompts") or [])[:2]],
             "human_min": round(float(u.get("human_sec") or 0.0) / 60.0, 1),
             "agent_min": round(float(u.get("agent_sec") or 0.0) / 60.0, 1),
-        })
+        }
+        titles_seen = [str(t)[:120] for t in (u.get("titles_seen") or [])[:5] if t]
+        if len(titles_seen) > 1:
+            item["titles_seen"] = titles_seen
+        compact_units.append(item)
 
     cal_lines = ""
     if overrides:
@@ -356,12 +400,20 @@ def triage_units(
     comms_context: str = "",
     db_path: Path = DEFAULT_TRIAGE_DB,
     goals_path: Path = DEFAULT_GOALS_FILE,
+    p0_markers: list[str] | None = None,
 ) -> dict[str, dict]:
     """Return mapping of unit_id -> {bucket, confidence, reason, tier, model}."""
     if not units:
         return {}
 
     goals_text, goals_hash = load_goals(goals_path)
+    clean_p0 = [m.strip() for m in (p0_markers or []) if m and m.strip()]
+    if clean_p0:
+        p0_block = "\n\nToday's explicit P0 deadline overrides (classify directly related work as critical):\n" + "\n".join(
+            f"- {m}" for m in clean_p0
+        )
+        goals_text = goals_text + p0_block
+        goals_hash = hashlib.sha256(goals_text.encode("utf-8")).hexdigest()[:16]
     conn = open_triage_db(db_path)
     try:
         overrides_rows = conn.execute(
@@ -435,7 +487,7 @@ def triage_units(
         for u in need_llm:
             uid = u["unit_id"]
             if uid not in results:
-                results[uid] = _heuristic_fallback(u)
+                results[uid] = _heuristic_fallback(u, p0_markers=clean_p0)
 
         return results
     finally:

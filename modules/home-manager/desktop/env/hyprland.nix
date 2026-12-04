@@ -400,6 +400,8 @@ in
           "CTRLSHIFT$mainMod,S,exec,qshot"
           "$mainMod,F11,fullscreen,0"
           "$mainMod,M,exec,toggle-monocle"
+          (lib.mkIf (config.telemetry.enable or false)
+            "$mainMod SHIFT,M,exec,telem-mark-menu")
           "$mainMod,I,layoutmsg,addmaster"
           "$mainMod,D,layoutmsg,removemaster"
           "CTRL$mainMod,I,exec,hypr-columns 1"

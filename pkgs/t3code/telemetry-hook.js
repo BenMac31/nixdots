@@ -148,6 +148,9 @@
     // Standard T3 routes:
     //   /threads/<environmentId>/<threadId>
     //   /linked/<viaEnv>/<linkedEnv>/<linkedThreadId>
+    //   /<environmentId>/<threadId>  (TanStack router primary route)
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const THREAD_RE = /^(?:thread_)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     let m = path.match(/\/threads\/([^/?#]+)\/([^/?#]+)/);
     if (m) {
       environmentId = decodeURIComponent(m[1]);
@@ -158,8 +161,25 @@
         environmentId = decodeURIComponent(m[1]);
         threadId = decodeURIComponent(m[2]);
       } else {
-        m = path.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
-        if (m) threadId = m[1];
+        const cleanPath = path.replace(/^#/, "");
+        const segs = cleanPath.split(/[?#]/)[0].split("/").filter(Boolean);
+        if (
+          segs.length >= 2 &&
+          (UUID_RE.test(segs[0]) || segs[0] === "local") &&
+          THREAD_RE.test(segs[1])
+        ) {
+          environmentId = decodeURIComponent(segs[0]);
+          threadId = decodeURIComponent(segs[1]).replace(/^thread_/, "");
+        } else {
+          // If multiple UUIDs appear in the path, environmentId precedes threadId.
+          const allUuids = path.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi);
+          if (allUuids && allUuids.length >= 2) {
+            environmentId = allUuids[allUuids.length - 2];
+            threadId = allUuids[allUuids.length - 1];
+          } else if (allUuids && allUuids.length === 1) {
+            threadId = allUuids[0];
+          }
+        }
       }
     }
 

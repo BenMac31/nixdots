@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -137,6 +138,48 @@ def resolve_window(
     return s_dt.astimezone(timezone.utc), now_local.astimezone(timezone.utc), f"last {n}d ({s_dt.strftime('%Y-%m-%d')} to {day_anchor.strftime('%Y-%m-%d')}){boundary_tag}"
 
 
+IGNORED_URL_SCHEMES = (
+    "moz-extension",
+    "chrome-extension",
+    "about",
+    "chrome",
+    "brave",
+    "edge",
+    "view-source",
+    "file",
+    "devtools",
+)
+
+UUID_HOST_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
+
+IGNORED_BROWSER_TITLE_SUBSTRINGS = (
+    "tridactyl top tips",
+    "new tab",
+    "secure site not available",
+    "problem loading page",
+    "server not found",
+    "unable to connect",
+    "address isn't valid",
+    "about:blank",
+    "about:newtab",
+    "about:home",
+)
+
+BARE_BROWSER_TITLES = {
+    "",
+    "librewolf",
+    "librewolf private browsing",
+    "firefox",
+    "mozilla firefox",
+    "firefox private browsing",
+    "brave",
+    "brave browser",
+    "chromium",
+    "google chrome",
+    "zen browser",
+}
+
+
 def sanitize_url(url: str | None, keep_raw: bool = False) -> tuple[str, str]:
     if not url:
         return "", ""
@@ -144,13 +187,39 @@ def sanitize_url(url: str | None, keep_raw: bool = False) -> tuple[str, str]:
         parsed = urllib.parse.urlsplit(url)
     except Exception:
         return "", ""
+    scheme = (parsed.scheme or "").lower()
+    if scheme in IGNORED_URL_SCHEMES:
+        return "", ""
     host = (parsed.hostname or "").lower()
     if host.startswith("www."):
         host = host[4:]
+    if not host or UUID_HOST_RE.match(host):
+        return "", ""
     if keep_raw:
         return host, url
     clean = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
     return host, clean
+
+
+def _is_ignored_web_or_chrome(app: str, domain: str, url: str, title: str) -> bool:
+    """Return True for browser chrome, extension/new-tab flashes, and error pages."""
+    app_l = (app or "").lower()
+    dom_l = (domain or "").lower()
+    url_l = (url or "").lower().strip()
+    title_l = re.sub(r"\s+", " ", (title or "").strip()).lower()
+
+    if any(url_l.startswith(f"{sc}:") for sc in IGNORED_URL_SCHEMES):
+        return True
+    if dom_l and UUID_HOST_RE.match(dom_l):
+        return True
+    if any(sub in title_l for sub in IGNORED_BROWSER_TITLE_SUBSTRINGS):
+        return True
+    is_browser = any(h in app_l for h in BROWSER_APP_HINTS)
+    if is_browser and not dom_l:
+        cleaned = re.sub(r"\s*[—–-]\s*(librewolf|firefox|brave|chromium|chrome).*$", "", title_l).strip()
+        if title_l in BARE_BROWSER_TITLES or cleaned in BARE_BROWSER_TITLES:
+            return True
+    return False
 
 
 def load_categories(path: Path = DEFAULT_CATEGORIES) -> dict:
@@ -776,6 +845,8 @@ def compute_t3_metrics(
         root_thread_runs: dict[str, int] = defaultdict(int)
         hourly: dict[str, dict] = defaultdict(lambda: {
             "prompts": 0,
+            "prompts_desktop": 0,
+            "prompts_mobile": 0,
             "runs_started": 0,
             "agent_sec": 0.0,
             "threads": set(),
@@ -912,12 +983,13 @@ def compute_t3_metrics(
         wall_agent_sec = sum(e - s for s, e in merge_intervals(run_intervals_all))
         concurrency_mult = (total_agent_sec / wall_agent_sec) if wall_agent_sec > 0 else 0.0
 
-        # Human-authored user messages in window (including short snippet for semantic triage)
+        # Human-authored user messages in window (including short snippet & creationSource for desktop vs mobile)
         msg_rows = conn.execute(
             """
             SELECT
                 m.thread_id,
                 m.created_at,
+                COALESCE(json_extract(m.payload_json, '$.creationSource'), 'web') AS creation_source,
                 substr(COALESCE(json_extract(m.payload_json, '$.text'), ''), 1, 260) AS text_head,
                 length(COALESCE(json_extract(m.payload_json, '$.text'), '')) AS text_len
             FROM orchestration_v2_projection_messages m
@@ -930,10 +1002,12 @@ def compute_t3_metrics(
             (start_iso, end_iso),
         ).fetchall()
 
-        human_msgs: list[tuple[float, str, int]] = []
+        human_msgs: list[tuple[float, str, int, str]] = []
         thread_prompts: dict[str, list[tuple[float, str, int]]] = defaultdict(list)
         active_hours_set: set[str] = set()
         hourly_threads: dict[str, set[str]] = defaultdict(set)
+        prompts_mobile = 0
+        prompts_desktop = 0
         for m in msg_rows:
             th = threads.get(m["thread_id"])
             if th is None or th["is_subagent"]:
@@ -943,13 +1017,23 @@ def compute_t3_metrics(
                 continue
             ts = dt.timestamp()
             tlen = int(m["text_len"] or 0)
+            csrc = str(m["creation_source"] or "web").lower()
+            is_mobile = csrc == "mobile"
+            if is_mobile:
+                prompts_mobile += 1
+            else:
+                prompts_desktop += 1
             head = re.sub(r"\s+", " ", str(m["text_head"] or "")).strip()
-            human_msgs.append((ts, m["thread_id"], tlen))
+            human_msgs.append((ts, m["thread_id"], tlen, csrc))
             thread_prompts[m["thread_id"]].append((ts, head, tlen))
             hkey = dt.astimezone(tz).strftime("%Y-%m-%d %H:00")
             active_hours_set.add(hkey)
             hourly_threads[hkey].add(m["thread_id"])
             hourly[hkey]["prompts"] += 1
+            if is_mobile:
+                hourly[hkey]["prompts_mobile"] += 1
+            else:
+                hourly[hkey]["prompts_desktop"] += 1
             hourly[hkey]["threads"].add(m["thread_id"])
             proj_stats[th["project"]]["prompts"] += 1
             proj_stats[th["project"]]["threads_touched"].add(m["thread_id"])
@@ -1166,6 +1250,8 @@ def compute_t3_metrics(
             hourly_out.append({
                 "hour": hkey,
                 "prompts": h["prompts"],
+                "prompts_desktop": h["prompts_desktop"],
+                "prompts_mobile": h["prompts_mobile"],
                 "runs_started": h["runs_started"],
                 "agent_minutes": round(h["agent_sec"] / 60.0, 1),
                 "distinct_threads": len(h["threads"]),
@@ -1176,6 +1262,8 @@ def compute_t3_metrics(
             "available": True,
             "throughput": {
                 "human_prompts": len(human_msgs),
+                "prompts_desktop": prompts_desktop,
+                "prompts_mobile": prompts_mobile,
                 "active_hours": active_hours_count,
                 "prompts_per_active_hour": round(len(human_msgs) / active_hours_count, 1) if active_hours_count else 0.0,
                 "median_prompt_chars": int(round(statistics.median(prompt_lens))) if prompt_lens else 0,
@@ -1229,6 +1317,7 @@ def compute_t3_metrics(
                 "top_completions": top_completions_in_window,
                 "thread_units": thread_units,
                 "human_msgs": human_msgs,
+                "threads_by_id": {tid: {"title": th["title"], "project": th["project"]} for tid, th in threads.items() if not th["is_subagent"]},
             },
         }
     finally:
@@ -1495,6 +1584,10 @@ def build_desktop_segments(
         },
         "segments": merged,
         "t3_activity_events": t3_act_ivs,
+        "input_events": input_ivs,
+        "media_events": media_n,
+        "afk_events": afk_n,
+        "session_events": sess_n,
         "has_input_cadence": bool(input_ivs),
         "has_terminal_context": bool(term_ivs),
         "has_t3_activity_hook": bool(t3_act_ivs),
@@ -1920,16 +2013,47 @@ def compute_audit(
     cat_cfg: dict,
     use_llm: bool = True,
     keep_raw_urls: bool = False,
+    t3: dict | None = None,
+    desktop_raw: dict | None = None,
+    cli_sessions: list[dict] | None = None,
+    comms_scorecard: dict | None = None,
+    comms_context: str | None = None,
+    git_scorecard: dict | None = None,
 ) -> dict:
-    t3 = compute_t3_metrics(start, end)
-    desktop_raw = build_desktop_segments(aw, start, end, cat_cfg, keep_raw_urls=keep_raw_urls)
-    cli_sessions = load_cli_agent_sessions(start, end)
-    comms_scorecard, comms_context = fetch_comms_hub_scorecard(start, end)
-    git_scorecard = collect_local_git_commits(start, end)
+    if t3 is None:
+        t3 = compute_t3_metrics(start, end)
+    if desktop_raw is None:
+        desktop_raw = build_desktop_segments(aw, start, end, cat_cfg, keep_raw_urls=keep_raw_urls)
+    if cli_sessions is None:
+        cli_sessions = load_cli_agent_sessions(start, end)
+    if comms_scorecard is None or comms_context is None:
+        cs_fetched, cc_fetched = fetch_comms_hub_scorecard(start, end)
+        if comms_scorecard is None:
+            comms_scorecard = cs_fetched
+        if comms_context is None:
+            comms_context = cc_fetched
+    if git_scorecard is None:
+        git_scorecard = collect_local_git_commits(start, end)
 
     has_t3_hook = bool(desktop_raw.get("has_t3_activity_hook"))
     has_input_cadence = bool(desktop_raw.get("has_input_cadence"))
     has_aw_window = bool(desktop_raw.get("available") and desktop_raw.get("segments"))
+
+    # Extract today's explicit `p0` markers to inject into Tier-2 triage context.
+    p0_markers = [
+        str(m.get("note") or "").strip()
+        for m in (desktop_raw.get("markers") or [])
+        if str(m.get("tag") or "").strip().lower() == "p0" and str(m.get("note") or "").strip()
+    ]
+
+    t3_thread_units = t3.get("_internal", {}).get("thread_units", []) if t3.get("available") else []
+    known_threads_by_id = t3.get("_internal", {}).get("threads_by_id", {}) if t3.get("available") else {}
+    # Title lookup for legacy pre-fix T3 hook events where thread_id accidentally captured environmentId.
+    title_to_tid: dict[str, str] = {}
+    for tid_k, th_info in known_threads_by_id.items():
+        tl = str(th_info.get("title") or "").strip().lower()
+        if tl:
+            title_to_tid[tl] = tid_k
 
     # Aggregate exact per-thread T3 hook telemetry when available.
     t3_hook_by_tid: dict[str, dict] = {}
@@ -1940,6 +2064,14 @@ def compute_audit(
             if st not in ("composing", "reading", "reviewing", "waiting"):
                 continue
             tid = str(d.get("thread_id") or "")
+            ev_title = str(d.get("title") or "").strip()
+            if tid and known_threads_by_id and tid not in known_threads_by_id and ev_title:
+                matched_tid = title_to_tid.get(ev_title.lower())
+                if matched_tid:
+                    tid = matched_tid
+                else:
+                    # Avoid collapsing multiple distinct threads onto one environmentId.
+                    tid = f"title:{ev_title.lower()[:60]}"
             dur = e - s
             if not tid:
                 continue
@@ -1952,7 +2084,7 @@ def compute_audit(
                 "pastes": 0,
                 "visits": 0,
                 "last_end": 0.0,
-                "title": str(d.get("title") or ""),
+                "title": ev_title,
                 "project": str(d.get("project") or ""),
             })
             rec[f"{st}_sec"] += dur
@@ -1965,12 +2097,11 @@ def compute_audit(
 
     # Build unified work units list.
     units: list[dict] = []
-    t3_thread_units = t3.get("_internal", {}).get("thread_units", []) if t3.get("available") else []
     seen_t3_ids: set[str] = set()
 
-    # Window fallback mapping for T3 threads if renderer hook wasn't active yet.
+    # Window fallback mapping for T3 threads if renderer hook wasn't active yet or missed a thread.
     t3_win_sec_by_title: dict[str, dict] = defaultdict(lambda: {"sec": 0.0, "comp": 0.0, "read": 0.0, "visits": 0, "last_end": 0.0})
-    if has_aw_window and not has_t3_hook:
+    if has_aw_window:
         for seg in desktop_raw["segments"]:
             if "t3code" not in seg["app"].lower():
                 continue
@@ -2130,15 +2261,23 @@ def compute_audit(
     # Non-T3, non-CLI-deduped desktop/browser/terminal work blocks from ActivityWatch.
     desk_groups: dict[str, dict] = {}
     chrono_events: list[tuple[float, float, str, str]] = list(t3_hook_events_chrono)
+    browser_chrome_ignored_sec = 0.0
+    cli_repo_to_uid: dict[str, str] = {cs["repo"].lower(): cs["unit_id"] for cs in cli_sessions}
     if has_aw_window:
         for seg in desktop_raw["segments"]:
             app_l = seg["app"].lower()
             if "t3code" in app_l:
                 continue
+            if _is_ignored_web_or_chrome(seg["app"], seg["domain"], seg.get("url", ""), seg["title"]):
+                browser_chrome_ignored_sec += seg["dur"]
+                continue
             if any(h in app_l for h in TERMINAL_APP_HINTS) and seg.get("git_repo"):
                 rkey = seg["git_repo"].lower()
                 if rkey in cli_repos_active:
                     # Attribute timeline visit to CLI session without double-counting duration.
+                    cuid = cli_repo_to_uid.get(rkey)
+                    if cuid:
+                        chrono_events.append((seg["s"], seg["e"], cuid, seg.get("cadence") or "active"))
                     continue
                 uid = f"term:{seg['git_repo']}"
                 label = f"{seg['git_repo']} ({seg.get('fg_cmd') or seg['app']})"
@@ -2171,7 +2310,10 @@ def compute_audit(
                 "last_end": 0.0,
                 "measured": "aw_input_cadence" if has_input_cadence else "aw_window",
                 "timestamps": [],
+                "_title_dwell": Counter(),
             })
+            if seg["title"]:
+                g["_title_dwell"][seg["title"][:120]] += seg["dur"]
             if seg.get("cadence") == "typing":
                 g["composing_sec"] += seg["dur"]
             else:
@@ -2183,6 +2325,14 @@ def compute_audit(
             chrono_events.append((seg["s"], seg["e"], uid, seg.get("cadence") or "active"))
 
         for g in desk_groups.values():
+            td = g.pop("_title_dwell", Counter())
+            top_titles = [t for t, _ in td.most_common(5)]
+            g["titles_seen"] = top_titles
+            if top_titles:
+                if g["source"] == "web" and g["domain"]:
+                    g["title"] = f"{g['domain']}: {top_titles[0][:60]}"
+                elif g["source"] == "desktop":
+                    g["title"] = f"{g['project']}: {top_titles[0][:60]}"
             if g["human_sec"] >= 30.0:
                 g.pop("last_end", None)
                 units.append(g)
@@ -2194,6 +2344,7 @@ def compute_audit(
         comms_context=comms_context,
         db_path=DEFAULT_TRIAGE_DB,
         goals_path=DEFAULT_GOALS,
+        p0_markers=p0_markers,
     )
 
     unit_bucket: dict[str, str] = {}
@@ -2318,6 +2469,94 @@ def compute_audit(
     else:
         quality = "estimated_pre_v2"
 
+    # Non-overlapping wall-clock reconciliation against actual desktop active time + waking span.
+    wall_by_bucket: dict[str, float] = {b: 0.0 for b in STRATEGIC_BUCKETS}
+    t3_title_bucket: list[tuple[str, str]] = []
+    for u in units:
+        if u["source"] == "t3code" and u.get("title"):
+            t3_title_bucket.append((str(u["title"]).lower()[:36], u["bucket"]))
+    desktop_active_sec = 0.0
+    desktop_small_unattributed_sec = 0.0
+    all_activity_times: list[float] = []
+    for m_ts, _, _, _ in (t3.get("_internal", {}).get("human_msgs") or []):
+        all_activity_times.append(m_ts)
+    if has_aw_window:
+        for seg in desktop_raw["segments"]:
+            all_activity_times.append(seg["s"])
+            all_activity_times.append(seg["e"])
+            if _is_ignored_web_or_chrome(seg["app"], seg["domain"], seg.get("url", ""), seg["title"]):
+                continue
+            desktop_active_sec += seg["dur"]
+            app_l = seg["app"].lower()
+            seg_bucket: str | None = None
+            if "t3code" in app_l:
+                tl = seg["title"].lower()
+                for prefix, bkt in t3_title_bucket:
+                    if prefix and prefix in tl:
+                        seg_bucket = bkt
+                        break
+            elif any(h in app_l for h in TERMINAL_APP_HINTS) and seg.get("git_repo"):
+                rkey = seg["git_repo"].lower()
+                cuid = cli_repo_to_uid.get(rkey)
+                if cuid and cuid in unit_bucket:
+                    seg_bucket = unit_bucket[cuid]
+                else:
+                    seg_bucket = unit_bucket.get(f"term:{seg['git_repo']}")
+            elif seg["domain"]:
+                seg_bucket = unit_bucket.get(f"web:{seg['domain']}")
+            else:
+                seg_bucket = unit_bucket.get(f"app:{app_l}")
+
+            if seg_bucket in wall_by_bucket:
+                wall_by_bucket[seg_bucket] += seg["dur"]
+            else:
+                desktop_small_unattributed_sec += seg["dur"]
+                wall_by_bucket["tangential"] += seg["dur"]
+
+    waking_start_ts = min(all_activity_times) if all_activity_times else start.timestamp()
+    waking_end_ts = max(all_activity_times) if all_activity_times else end.timestamp()
+    waking_span_sec = max(0.0, waking_end_ts - waking_start_ts) if len(all_activity_times) >= 2 else 0.0
+
+    # Clip locked/sleep and AFK strictly to the waking span so pre-wake overnight sleep never masks waking gaps.
+    waking_iv = [(waking_start_ts, waking_end_ts)] if waking_span_sec > 0 else []
+    waking_locked_ivs = [(s, e) for s, e, d in (desktop_raw.get("session_events") or []) if d.get("status") in ("locked", "sleeping")]
+    waking_afk_ivs = [(s, e) for s, e, d in (desktop_raw.get("afk_events") or []) if d.get("status") == "afk"]
+    waking_locked_sec = interval_overlap_total(waking_iv, waking_locked_ivs)
+    waking_afk_sec = max(0.0, interval_overlap_total(waking_iv, waking_afk_ivs) - waking_locked_sec)
+    waking_passive_idle_sec = min(waking_span_sec, float(desktop_raw.get("passive_idle_sec") or 0.0))
+
+    accounted_wall_sec = (
+        desktop_active_sec
+        + browser_chrome_ignored_sec
+        + waking_passive_idle_sec
+        + waking_afk_sec
+        + waking_locked_sec
+    )
+    untracked_gap_sec = max(0.0, waking_span_sec - accounted_wall_sec)
+    wall_clock_reconciliation = {
+        "waking_span_minutes": round(waking_span_sec / 60.0, 1),
+        "first_activity": fmt_local_time(datetime.fromtimestamp(waking_start_ts, tz=timezone.utc)) if all_activity_times else None,
+        "last_activity": fmt_local_time(datetime.fromtimestamp(waking_end_ts, tz=timezone.utc)) if all_activity_times else None,
+        "desktop_active_minutes": round(desktop_active_sec / 60.0, 1),
+        "browser_chrome_ignored_minutes": round(browser_chrome_ignored_sec / 60.0, 1),
+        "calls_minutes": round(float(desktop_raw.get("call_sec") or 0.0) / 60.0, 1),
+        "passive_idle_minutes": round(waking_passive_idle_sec / 60.0, 1),
+        "afk_minutes": round(waking_afk_sec / 60.0, 1),
+        "locked_sleep_minutes": round(waking_locked_sec / 60.0, 1),
+        "pre_wake_locked_sleep_minutes": round(max(0.0, float(desktop_raw.get("locked_sleep_sec") or 0.0) - waking_locked_sec) / 60.0, 1),
+        "untracked_gap_minutes": round(untracked_gap_sec / 60.0, 1),
+        "unit_sum_human_minutes": round(total_human_sec / 60.0, 1),
+        "overlap_or_estimate_delta_minutes": round((total_human_sec - desktop_active_sec) / 60.0, 1),
+        "non_overlapping_by_bucket": {
+            b: {
+                "minutes": round(wall_by_bucket[b] / 60.0, 1),
+                "pct": round(100.0 * wall_by_bucket[b] / desktop_active_sec, 1) if desktop_active_sec > 0 else 0.0,
+            }
+            for b in STRATEGIC_BUCKETS
+        },
+        "small_blocks_under_30s_minutes": round(desktop_small_unattributed_sec / 60.0, 1),
+    }
+
     return {
         "window": window_label,
         "start_utc": start.isoformat().replace("+00:00", "Z"),
@@ -2330,7 +2569,9 @@ def compute_audit(
             "aw_window": has_aw_window,
             "cli_sessions_ingested": len(cli_sessions),
         },
+        "p0_markers_applied": p0_markers,
         "total_human_minutes": round(total_human_sec / 60.0, 1),
+        "wall_clock_reconciliation": wall_clock_reconciliation,
         "by_strategic_bucket": bucket_summary,
         "top_work_units": top_units_out,
         "scorecard": {
@@ -2364,6 +2605,20 @@ def render_audit_markdown(audit: dict) -> str:
             f"| **{b}** | {v['human_minutes']}m | {v['pct_of_human']}% | {v['composing_minutes']}m | "
             f"{v['reading_minutes']}m | {v['reviewing_minutes']}m | {v['waiting_minutes']}m | {v['agent_minutes']}m | {v['units']} |"
         )
+
+    wc = audit.get("wall_clock_reconciliation") or {}
+    if wc:
+        nb = wc.get("non_overlapping_by_bucket") or {}
+        nb_str = " | ".join(f"{b} {nb[b]['minutes']}m ({nb[b]['pct']}%)" for b in STRATEGIC_BUCKETS if b in nb)
+        lines += [
+            "",
+            "### Wall-Clock Reconciliation (Non-Overlapping)",
+            f"- **Span:** {wc.get('first_activity') or '-'} to {wc.get('last_activity') or '-'} (**{wc.get('waking_span_minutes', 0)}m** total)",
+            f"- **Split:** desktop active **{wc.get('desktop_active_minutes', 0)}m** | passive idle {wc.get('passive_idle_minutes', 0)}m | AFK {wc.get('afk_minutes', 0)}m | locked/sleep {wc.get('locked_sleep_minutes', 0)}m | untracked {wc.get('untracked_gap_minutes', 0)}m | chrome ignored {wc.get('browser_chrome_ignored_minutes', 0)}m",
+            f"- **Non-overlapping buckets:** {nb_str}",
+        ]
+        if audit.get("p0_markers_applied"):
+            lines.append(f"- **Today's P0 markers injected:** {'; '.join(audit['p0_markers_applied'])}")
 
     lines += ["", "## 2. Inputs vs. External Outputs Scorecard"]
     sc = audit["scorecard"]["external_outputs"]
@@ -2537,6 +2792,1018 @@ def render_summary_markdown(summary: dict) -> str:
     return "\n".join(lines)
 
 
+VENDOR_OPS_EMAIL_HINTS = (
+    "noreply",
+    "no-reply",
+    "donotreply",
+    "print",
+    "shirt",
+    "merch",
+    "apparel",
+    "customink",
+    "rushordertees",
+    "stickermule",
+    "billing@",
+    "receipt",
+    "invoice",
+    "support@",
+    "helpdesk",
+    "zendesk",
+    "intercom",
+    "docusign",
+    "carta.com",
+    "mercury.com",
+    "brex.com",
+    "gusto.com",
+    "rippling.com",
+    "stripe.com",
+    "fedex.com",
+    "ups.com",
+    "usps.com",
+    "amazon.com",
+    "uber.com",
+    "doordash.com",
+    "airbnb.com",
+    "typeform.com",
+    "surveymonkey.com",
+)
+
+
+def _classify_email_recipient(addr: str, domain: str) -> str:
+    a = (addr or "").lower()
+    d = (domain or "").lower()
+    if d == "graphide.com" or d.endswith(".graphide.com"):
+        return "internal"
+    if any(h in a or h in d for h in VENDOR_OPS_EMAIL_HINTS):
+        return "vendor_ops"
+    return "external_prospect_or_contact"
+
+
+def compute_comms_detailed(start: datetime, end: datetime) -> dict:
+    """Detailed Comms Hub breakdown: drafts by status + hourly curve, outbound by recipient domain, inbound, calendar."""
+    start_ts = start.timestamp()
+    end_ts = end.timestamp()
+    tz = local_tz()
+
+    out: dict = {
+        "available": False,
+        "stats": {"total_prospects": 0, "pending_approval_total": 0, "by_stage": {}},
+        "drafts": {
+            "created_in_window": 0,
+            "sent_in_window": 0,
+            "scheduled_in_window": 0,
+            "rejected_in_window": 0,
+            "pending_created_in_window": 0,
+            "sent_by_channel": {},
+            "sent_by_kind": {},
+            "sent_samples": [],
+        },
+        "hourly_drafts": [],
+        "outbound_raw": {
+            "total": 0,
+            "by_source": {},
+            "by_category": {"external_prospect_or_contact": 0, "vendor_ops": 0, "internal": 0, "other_channel": 0},
+            "by_recipient_domain": [],
+        },
+        "inbound_raw": {"total": 0, "by_source": {}},
+        "calendar_events": [],
+        "_internal": {
+            "scorecard": {
+                "available": False,
+                "outbound_drafts_sent": 0,
+                "outbound_sent_by_channel": {},
+                "direct_outbound_messages": 0,
+                "inbound_replies_received": 0,
+                "pending_approval_drafts": 0,
+                "meetings_in_window": [],
+            },
+            "comms_context": "",
+            "chrono_events": [],
+        },
+    }
+
+    hourly_map: dict[str, dict] = defaultdict(lambda: {
+        "created": 0, "sent": 0, "scheduled": 0, "rejected": 0, "direct_outbound": 0,
+    })
+    chrono_events: list[tuple[float, str]] = []
+    ctx_lines: list[str] = []
+
+    endpoints = {
+        "stats": "/api/v1/outbound/stats",
+        "drafts_sent": "/api/v1/outbound/drafts?status=sent&limit=250",
+        "drafts_scheduled": "/api/v1/outbound/drafts?status=scheduled&limit=250",
+        "drafts_rejected": "/api/v1/outbound/drafts?status=rejected&limit=250",
+        "drafts_pending_approval": "/api/v1/outbound/drafts?status=pending_approval&limit=250",
+        "drafts_drafted": "/api/v1/outbound/drafts?status=drafted&limit=250",
+        "raw_out": "/api/v1/raw?direction=outbound&limit=250",
+        "raw_in": "/api/v1/raw?direction=inbound&limit=250",
+        "cal": "/api/v1/agent/calendar?days=7",
+        "work": "/api/v1/agent/work?limit=8",
+    }
+    fetched: dict[str, dict | list | None] = {}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futs = {k: pool.submit(_comms_hub_get, p, 5.0) for k, p in endpoints.items()}
+        for k, fut in futs.items():
+            try:
+                fetched[k] = fut.result()
+            except Exception:
+                fetched[k] = None
+
+    stats = fetched.get("stats")
+    if isinstance(stats, dict):
+        out["available"] = True
+        by_stage = stats.get("byStage") or {}
+        out["stats"] = {
+            "total_prospects": int(stats.get("totalProspects") or 0),
+            "pending_approval_total": int(by_stage.get("pending_approval") or 0),
+            "by_stage": {str(k): int(v) for k, v in by_stage.items()},
+        }
+        out["_internal"]["scorecard"]["available"] = True
+        out["_internal"]["scorecard"]["pending_approval_drafts"] = int(by_stage.get("pending_approval") or 0)
+
+    seen_draft_ids: set[str] = set()
+    sent_by_chan: Counter[str] = Counter()
+    sent_by_kind: Counter[str] = Counter()
+    sent_samples: list[dict] = []
+
+    for st_name in ("sent", "scheduled", "rejected", "pending_approval", "drafted"):
+        resp = fetched.get(f"drafts_{st_name}")
+        if not isinstance(resp, dict):
+            continue
+        out["available"] = True
+        out["_internal"]["scorecard"]["available"] = True
+        for d in resp.get("drafts") or []:
+            did = str(d.get("id") or "")
+            if did and did in seen_draft_ids:
+                continue
+            if did:
+                seen_draft_ids.add(did)
+
+            created_dt = parse_iso(d.get("createdAt"))
+            updated_dt = parse_iso(d.get("updatedAt"))
+            sent_dt = parse_iso(d.get("sentAt"))
+            ch = str(d.get("channel") or "email").lower()
+            kind = str(d.get("kind") or d.get("framing") or "outbound").lower()
+            subj = str(d.get("subject") or "")[:80]
+            recip = d.get("recipient")
+            recip_str = ""
+            if isinstance(recip, dict):
+                recip_str = str(recip.get("email") or recip.get("address") or recip.get("name") or "")[:60]
+            elif isinstance(recip, str):
+                recip_str = recip[:60]
+
+            if created_dt and start_ts <= created_dt.timestamp() <= end_ts:
+                out["drafts"]["created_in_window"] += 1
+                hk = created_dt.astimezone(tz).strftime("%Y-%m-%d %H:00")
+                hourly_map[hk]["created"] += 1
+                if st_name == "pending_approval":
+                    out["drafts"]["pending_created_in_window"] += 1
+                chrono_events.append((
+                    created_dt.timestamp(),
+                    f"[Comms Hub draft created ({st_name}/{ch})] {recip_str} | {subj}",
+                ))
+
+            if st_name == "sent":
+                eff_dt = sent_dt or updated_dt or created_dt
+                if eff_dt and start_ts <= eff_dt.timestamp() <= end_ts:
+                    out["drafts"]["sent_in_window"] += 1
+                    sent_by_chan[ch] += 1
+                    sent_by_kind[kind] += 1
+                    hk = eff_dt.astimezone(tz).strftime("%Y-%m-%d %H:00")
+                    hourly_map[hk]["sent"] += 1
+                    sent_samples.append({
+                        "time": fmt_local_time(eff_dt),
+                        "channel": ch,
+                        "recipient": recip_str,
+                        "subject": subj,
+                    })
+                    chrono_events.append((
+                        eff_dt.timestamp(),
+                        f"[Comms Hub SENT ({ch})] {recip_str} | {subj}",
+                    ))
+            elif st_name == "scheduled":
+                eff_dt = updated_dt or created_dt
+                if eff_dt and start_ts <= eff_dt.timestamp() <= end_ts:
+                    out["drafts"]["scheduled_in_window"] += 1
+                    hk = eff_dt.astimezone(tz).strftime("%Y-%m-%d %H:00")
+                    hourly_map[hk]["scheduled"] += 1
+            elif st_name == "rejected":
+                eff_dt = updated_dt or created_dt
+                if eff_dt and start_ts <= eff_dt.timestamp() <= end_ts:
+                    out["drafts"]["rejected_in_window"] += 1
+                    hk = eff_dt.astimezone(tz).strftime("%Y-%m-%d %H:00")
+                    hourly_map[hk]["rejected"] += 1
+                    chrono_events.append((
+                        eff_dt.timestamp(),
+                        f"[Comms Hub REJECTED ({ch})] {recip_str} | {subj}",
+                    ))
+
+    out["drafts"]["sent_by_channel"] = dict(sent_by_chan)
+    out["drafts"]["sent_by_kind"] = dict(sent_by_kind)
+    out["drafts"]["sent_samples"] = sent_samples[:25]
+    out["_internal"]["scorecard"]["outbound_drafts_sent"] = out["drafts"]["sent_in_window"]
+    out["_internal"]["scorecard"]["outbound_sent_by_channel"] = dict(sent_by_chan)
+
+    raw_out = fetched.get("raw_out")
+    if isinstance(raw_out, dict):
+        out["available"] = True
+        out["_internal"]["scorecard"]["available"] = True
+        src_counts: Counter[str] = Counter()
+        dom_records: dict[str, dict] = {}
+        cat_counts: Counter[str] = Counter()
+        direct_cnt = 0
+        for ev in raw_out.get("events") or []:
+            dt = parse_iso(ev.get("receivedAt") or ev.get("occurredAt") or ev.get("timestamp") or ev.get("createdAt"))
+            if not dt or not (start_ts <= dt.timestamp() <= end_ts):
+                continue
+            direct_cnt += 1
+            src = str(ev.get("source") or "unknown").lower()
+            src_counts[src] += 1
+            hk = dt.astimezone(tz).strftime("%Y-%m-%d %H:00")
+            hourly_map[hk]["direct_outbound"] += 1
+
+            recips = ev.get("recipients") or []
+            email_addrs: list[str] = []
+            for r in recips:
+                if isinstance(r, dict):
+                    val = str(r.get("aliasValue") or r.get("email") or "").strip()
+                    if "@" in val:
+                        email_addrs.append(val)
+            subj = ""
+            raw_meta = ev.get("rawMeta")
+            if isinstance(raw_meta, dict):
+                subj = str(raw_meta.get("subject") or "")[:70]
+            if not subj:
+                subj = str(ev.get("subject") or "")[:70]
+
+            if email_addrs:
+                ev_cats: set[str] = set()
+                for addr in email_addrs:
+                    dom = addr.split("@", 1)[1].lower().strip("> ")
+                    cat = _classify_email_recipient(addr, dom)
+                    ev_cats.add(cat)
+                    drec = dom_records.setdefault(dom, {
+                        "domain": dom,
+                        "category": cat,
+                        "count": 0,
+                        "sample_recipients": [],
+                        "sample_subjects": [],
+                    })
+                    drec["count"] += 1
+                    if addr not in drec["sample_recipients"] and len(drec["sample_recipients"]) < 3:
+                        drec["sample_recipients"].append(addr)
+                    if subj and subj not in drec["sample_subjects"] and len(drec["sample_subjects"]) < 3:
+                        drec["sample_subjects"].append(subj)
+                # Categorize the message itself (prefer external_prospect_or_contact > vendor_ops > internal).
+                if "external_prospect_or_contact" in ev_cats:
+                    cat_counts["external_prospect_or_contact"] += 1
+                elif "vendor_ops" in ev_cats:
+                    cat_counts["vendor_ops"] += 1
+                else:
+                    cat_counts["internal"] += 1
+                chrono_events.append((
+                    dt.timestamp(),
+                    f"[Outbound {src}] to {', '.join(email_addrs[:2])}" + (f" | {subj}" if subj else ""),
+                ))
+            else:
+                cat_counts["other_channel"] += 1
+                ch_name = str(ev.get("channelName") or "")[:40]
+                chrono_events.append((
+                    dt.timestamp(),
+                    f"[Outbound {src}] {ch_name}",
+                ))
+
+        out["outbound_raw"] = {
+            "total": direct_cnt,
+            "by_source": dict(src_counts),
+            "by_category": {
+                "external_prospect_or_contact": cat_counts.get("external_prospect_or_contact", 0),
+                "vendor_ops": cat_counts.get("vendor_ops", 0),
+                "internal": cat_counts.get("internal", 0),
+                "other_channel": cat_counts.get("other_channel", 0),
+            },
+            "by_recipient_domain": sorted(dom_records.values(), key=lambda x: x["count"], reverse=True)[:30],
+        }
+        out["_internal"]["scorecard"]["direct_outbound_messages"] = direct_cnt
+
+    raw_in = fetched.get("raw_in")
+    if isinstance(raw_in, dict):
+        in_src: Counter[str] = Counter()
+        for ev in raw_in.get("events") or []:
+            dt = parse_iso(ev.get("receivedAt") or ev.get("occurredAt") or ev.get("timestamp") or ev.get("createdAt"))
+            if dt and start_ts <= dt.timestamp() <= end_ts:
+                in_src[str(ev.get("source") or "unknown").lower()] += 1
+        out["inbound_raw"] = {"total": sum(in_src.values()), "by_source": dict(in_src)}
+        out["_internal"]["scorecard"]["inbound_replies_received"] = sum(in_src.values())
+
+    cal = fetched.get("cal")
+    if isinstance(cal, dict):
+        out["available"] = True
+        out["_internal"]["scorecard"]["available"] = True
+        for ev in cal.get("events") or []:
+            st = parse_iso(ev.get("startAt"))
+            en = parse_iso(ev.get("endAt"))
+            if not st:
+                continue
+            e_ts = en.timestamp() if en else st.timestamp() + 1800.0
+            if e_ts >= start_ts and st.timestamp() <= end_ts:
+                title = str(ev.get("title") or "")[:90]
+                attendees_raw = ev.get("attendees") or []
+                attendees = [
+                    str(a.get("email") or a.get("name") or a)[:50] if isinstance(a, dict) else str(a)[:50]
+                    for a in attendees_raw[:8]
+                ]
+                out["calendar_events"].append({
+                    "title": title,
+                    "start": fmt_local_time(st),
+                    "end": fmt_local_time(en) if en else "-",
+                    "start_ts": st.timestamp(),
+                    "end_ts": e_ts,
+                    "duration_minutes": round(max(0.0, e_ts - st.timestamp()) / 60.0, 1),
+                    "status": str(ev.get("status") or ""),
+                    "attendees_count": len(attendees_raw),
+                    "attendees": attendees,
+                })
+                out["_internal"]["scorecard"]["meetings_in_window"].append({"start": fmt_local_time(st), "title": title})
+                ctx_lines.append(f"Meeting: {title} ({fmt_local_time(st)})")
+                chrono_events.append((st.timestamp(), f"[Calendar] {title} ({fmt_local_time(st)}-{fmt_local_time(en)})"))
+        out["calendar_events"].sort(key=lambda x: x["start_ts"])
+
+    work = fetched.get("work")
+    if isinstance(work, dict):
+        for item in (work.get("items") or [])[:5]:
+            if item.get("status") != "dismissed" and item.get("lane") == "critical":
+                ctx_lines.append(f"Critical card: {str(item.get('title') or '')[:90]}")
+
+    out["hourly_drafts"] = [
+        {"hour": hk, **hourly_map[hk]}
+        for hk in sorted(hourly_map.keys())
+    ]
+    out["_internal"]["comms_context"] = "\n".join(ctx_lines[:10])
+    out["_internal"]["chrono_events"] = sorted(chrono_events, key=lambda x: x[0])
+    return out
+
+
+def render_comms_markdown(comms: dict, window_label: str) -> str:
+    if not comms.get("available"):
+        return f"# Comms Hub Breakdown ({window_label})\n- Comms Hub unreachable."
+    d = comms["drafts"]
+    o = comms["outbound_raw"]
+    i = comms["inbound_raw"]
+    st = comms["stats"]
+    ch_s = ", ".join(f"{k}:{v}" for k, v in d["sent_by_channel"].items()) or "none"
+    cat = o["by_category"]
+    lines = [
+        f"# Comms Hub Breakdown ({window_label})",
+        f"- **Outbound drafts:** {d['created_in_window']} created | **{d['sent_in_window']} sent** ({ch_s}) | {d['scheduled_in_window']} scheduled | {d['rejected_in_window']} rejected | {st['pending_approval_total']} total pending approval",
+        f"- **Direct outbound raw_events:** {o['total']} total (external prospect/contact: **{cat['external_prospect_or_contact']}**, vendor/ops: {cat['vendor_ops']}, internal: {cat['internal']}, slack/other: {cat['other_channel']})",
+        f"- **Inbound raw_events:** {i['total']} ({', '.join(f'{k}:{v}' for k, v in i['by_source'].items()) or 'none'})",
+    ]
+    if o["by_recipient_domain"]:
+        lines += ["", "## Outbound Emails by Recipient Domain", "| Domain | Category | Count | Sample Recipients |", "|---|---|---:|---|"]
+        for rec in o["by_recipient_domain"][:20]:
+            lines.append(f"| `{rec['domain']}` | {rec['category']} | {rec['count']} | {', '.join(rec['sample_recipients'][:2])} |")
+    if comms["hourly_drafts"]:
+        lines += ["", "## Hourly Draft & Outbound Curve", "| Hour | Created | Sent | Scheduled | Rejected | Direct Outbound |", "|---|---:|---:|---:|---:|---:|"]
+        for h in comms["hourly_drafts"]:
+            lines.append(f"| {h['hour']} | {h['created']} | {h['sent']} | {h['scheduled']} | {h['rejected']} | {h['direct_outbound']} |")
+    if comms["calendar_events"]:
+        lines += ["", "## Calendar Events"]
+        for ev in comms["calendar_events"]:
+            lines.append(f"- {ev['start']}-{ev['end']} ({ev['duration_minutes']}m): {ev['title']} ({ev['attendees_count']} attendees)")
+    return "\n".join(lines)
+
+
+def _split_interval_by_hour(s: float, e: float, tz) -> list[tuple[str, float]]:
+    if e <= s:
+        return []
+    out: list[tuple[str, float]] = []
+    cur = s
+    while cur < e:
+        dt = datetime.fromtimestamp(cur, tz=timezone.utc).astimezone(tz)
+        next_hr = (dt.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)).timestamp()
+        nxt = min(e, next_hr)
+        out.append((dt.strftime("%Y-%m-%d %H:00"), nxt - cur))
+        cur = nxt
+    return out
+
+
+def compute_hourly(
+    start: datetime,
+    end: datetime,
+    window_label: str,
+    desktop_raw: dict,
+    t3: dict,
+    comms: dict,
+) -> dict:
+    """Unified hourly table: desktop active min, evdev keystrokes/kpm/clicks, T3 prompts (desktop vs mobile), Comms Hub."""
+    tz = local_tz()
+    hours: dict[str, dict] = defaultdict(lambda: {
+        "desktop_active_sec": 0.0,
+        "calls_sec": 0.0,
+        "afk_or_locked_sec": 0.0,
+        "keystrokes": 0,
+        "clicks": 0,
+        "scrolls": 0,
+        "typing_sec": 0.0,
+        "t3_prompts_desktop": 0,
+        "t3_prompts_mobile": 0,
+        "t3_agent_min": 0.0,
+        "t3_distinct_threads": 0,
+        "drafts_created": 0,
+        "drafts_sent": 0,
+        "drafts_scheduled": 0,
+        "drafts_rejected": 0,
+        "direct_outbound": 0,
+    })
+
+    if desktop_raw.get("available"):
+        for seg in desktop_raw.get("segments") or []:
+            if _is_ignored_web_or_chrome(seg["app"], seg["domain"], seg.get("url", ""), seg["title"]):
+                continue
+            for hk, dsec in _split_interval_by_hour(seg["s"], seg["e"], tz):
+                hours[hk]["desktop_active_sec"] += dsec
+                if seg.get("category") == "calls":
+                    hours[hk]["calls_sec"] += dsec
+        for s, e, d in desktop_raw.get("afk_events") or []:
+            if d.get("status") == "afk":
+                for hk, dsec in _split_interval_by_hour(s, e, tz):
+                    hours[hk]["afk_or_locked_sec"] += dsec
+        for s, e, d in desktop_raw.get("session_events") or []:
+            if d.get("status") in ("locked", "sleeping"):
+                for hk, dsec in _split_interval_by_hour(s, e, tz):
+                    hours[hk]["afk_or_locked_sec"] += dsec
+        for s, e, d in desktop_raw.get("input_events") or []:
+            hk = datetime.fromtimestamp(s, tz=timezone.utc).astimezone(tz).strftime("%Y-%m-%d %H:00")
+            hours[hk]["keystrokes"] += int(d.get("key_events") or 0)
+            hours[hk]["clicks"] += int(d.get("click_events") or 0)
+            hours[hk]["scrolls"] += int(d.get("scroll_events") or 0)
+            if d.get("cadence_state") == "typing":
+                hours[hk]["typing_sec"] += max(0.0, e - s)
+
+    if t3.get("available"):
+        for h in t3.get("hourly") or []:
+            hk = h["hour"]
+            hours[hk]["t3_prompts_desktop"] += int(h.get("prompts_desktop") or 0)
+            hours[hk]["t3_prompts_mobile"] += int(h.get("prompts_mobile") or 0)
+            hours[hk]["t3_agent_min"] = round(hours[hk]["t3_agent_min"] + float(h.get("agent_minutes") or 0.0), 1)
+            hours[hk]["t3_distinct_threads"] = max(hours[hk]["t3_distinct_threads"], int(h.get("distinct_threads") or 0))
+
+    if comms.get("available"):
+        for h in comms.get("hourly_drafts") or []:
+            hk = h["hour"]
+            hours[hk]["drafts_created"] += int(h.get("created") or 0)
+            hours[hk]["drafts_sent"] += int(h.get("sent") or 0)
+            hours[hk]["drafts_scheduled"] += int(h.get("scheduled") or 0)
+            hours[hk]["drafts_rejected"] += int(h.get("rejected") or 0)
+            hours[hk]["direct_outbound"] += int(h.get("direct_outbound") or 0)
+
+    rows = []
+    for hk in sorted(hours.keys()):
+        r = hours[hk]
+        act_min = r["desktop_active_sec"] / 60.0
+        typ_min = r["typing_sec"] / 60.0
+        # Skip completely empty AFK-only hours outside active work unless prompts/comms happened
+        has_signal = (
+            act_min >= 0.5
+            or r["keystrokes"] > 0
+            or r["t3_prompts_desktop"] > 0
+            or r["t3_prompts_mobile"] > 0
+            or r["drafts_created"] > 0
+            or r["drafts_sent"] > 0
+            or r["direct_outbound"] > 0
+        )
+        if not has_signal:
+            continue
+        rows.append({
+            "hour": hk,
+            "desktop_active_min": round(act_min, 1),
+            "calls_min": round(r["calls_sec"] / 60.0, 1),
+            "keystrokes": r["keystrokes"],
+            "clicks": r["clicks"],
+            "scrolls": r["scrolls"],
+            "active_kpm": round(r["keystrokes"] / act_min, 1) if act_min >= 1.0 else 0.0,
+            "typing_kpm": round(r["keystrokes"] / typ_min, 1) if typ_min >= 0.5 else 0.0,
+            "t3_prompts_desktop": r["t3_prompts_desktop"],
+            "t3_prompts_mobile": r["t3_prompts_mobile"],
+            "t3_prompts_total": r["t3_prompts_desktop"] + r["t3_prompts_mobile"],
+            "t3_agent_min": r["t3_agent_min"],
+            "drafts_created": r["drafts_created"],
+            "drafts_sent": r["drafts_sent"],
+            "drafts_scheduled": r["drafts_scheduled"],
+            "drafts_rejected": r["drafts_rejected"],
+            "direct_outbound": r["direct_outbound"],
+        })
+
+    return {
+        "window": window_label,
+        "start_utc": start.isoformat().replace("+00:00", "Z"),
+        "end_utc": end.isoformat().replace("+00:00", "Z"),
+        "hours": rows,
+        "totals": {
+            "desktop_active_min": round(sum(r["desktop_active_min"] for r in rows), 1),
+            "keystrokes": sum(r["keystrokes"] for r in rows),
+            "clicks": sum(r["clicks"] for r in rows),
+            "t3_prompts_desktop": sum(r["t3_prompts_desktop"] for r in rows),
+            "t3_prompts_mobile": sum(r["t3_prompts_mobile"] for r in rows),
+            "drafts_created": sum(r["drafts_created"] for r in rows),
+            "drafts_sent": sum(r["drafts_sent"] for r in rows),
+            "drafts_rejected": sum(r["drafts_rejected"] for r in rows),
+            "direct_outbound": sum(r["direct_outbound"] for r in rows),
+        },
+    }
+
+
+def render_hourly_markdown(hourly: dict) -> str:
+    lines = [
+        f"# Hourly Activity & Output Profile ({hourly['window']})",
+        "| Hour | Active | Keys | KPM | Clicks | T3 (Desk/Mob) | Agent | Drafts (Cr/Sent/Rej) | Direct Out |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for r in hourly["hours"]:
+        t3_str = f"{r['t3_prompts_desktop']}/{r['t3_prompts_mobile']}"
+        dr_str = f"{r['drafts_created']}/{r['drafts_sent']}/{r['drafts_rejected']}"
+        lines.append(
+            f"| {r['hour'][11:]} | {r['desktop_active_min']}m | {r['keystrokes']} | {r['active_kpm']} | "
+            f"{r['clicks']} | {t3_str} | {r['t3_agent_min']}m | {dr_str} | {r['direct_outbound']} |"
+        )
+    tot = hourly["totals"]
+    lines.append(
+        f"| **Total** | **{tot['desktop_active_min']}m** | **{tot['keystrokes']}** | - | **{tot['clicks']}** | "
+        f"**{tot['t3_prompts_desktop']}/{tot['t3_prompts_mobile']}** | - | "
+        f"**{tot['drafts_created']}/{tot['drafts_sent']}/{tot['drafts_rejected']}** | **{tot['direct_outbound']}** |"
+    )
+    return "\n".join(lines)
+
+
+def compute_gaps(
+    start: datetime,
+    end: datetime,
+    window_label: str,
+    desktop_raw: dict,
+    t3: dict,
+    comms: dict,
+    min_minutes: float = 15.0,
+) -> dict:
+    """Detect >15m AFK/locked/missing-sensor blocks, calendar mic-check, mobile T3 prompts in gaps, and markers."""
+    now_ts = min(end.timestamp(), datetime.now(timezone.utc).timestamp())
+    segs = desktop_raw.get("segments") or []
+    active_ivs = merge_intervals([(s["s"], s["e"]) for s in segs], max_gap=120.0)
+    human_msgs = t3.get("_internal", {}).get("human_msgs", []) if t3.get("available") else []
+    threads_by_id = t3.get("_internal", {}).get("threads_by_id", {}) if t3.get("available") else {}
+    markers = desktop_raw.get("markers") or []
+
+    mobile_msgs = [
+        {
+            "ts": ts,
+            "time": fmt_local_time(datetime.fromtimestamp(ts, tz=timezone.utc)),
+            "thread_id": tid,
+            "title": (threads_by_id.get(tid) or {}).get("title", tid[:12]),
+            "project": (threads_by_id.get(tid) or {}).get("project", ""),
+        }
+        for ts, tid, _tlen, csrc in human_msgs
+        if csrc == "mobile"
+    ]
+
+    locked_ivs = merge_intervals([
+        (s, e) for s, e, d in (desktop_raw.get("session_events") or [])
+        if d.get("status") in ("locked", "sleeping")
+    ])
+    afk_ivs = merge_intervals([
+        (s, e) for s, e, d in (desktop_raw.get("afk_events") or [])
+        if d.get("status") == "afk"
+    ])
+    mic_ivs = merge_intervals([
+        (s, e) for s, e, d in (desktop_raw.get("media_events") or [])
+        if d.get("mic_active") is True or d.get("status") == "call"
+    ])
+
+    all_ts = [iv[0] for iv in active_ivs] + [iv[1] for iv in active_ivs] + [m["ts"] for m in mobile_msgs]
+    first_ts = min(all_ts) if all_ts else start.timestamp()
+    span_end = max(max(all_ts), now_ts) if all_ts else now_ts
+
+    # Find complement of active_ivs within [first_ts, span_end].
+    raw_gaps: list[tuple[float, float]] = []
+    cur = first_ts
+    for s, e in active_ivs:
+        if s > cur:
+            raw_gaps.append((cur, s))
+        cur = max(cur, e)
+    if span_end > cur:
+        raw_gaps.append((cur, span_end))
+
+    gaps_out: list[dict] = []
+    for gs, ge in raw_gaps:
+        dur_s = ge - gs
+        if dur_s < min_minutes * 60.0:
+            continue
+        lk_s = interval_overlap_total([(gs, ge)], locked_ivs)
+        af_s = interval_overlap_total([(gs, ge)], afk_ivs)
+        sg_s = max(0.0, dur_s - max(lk_s, af_s))
+        if lk_s >= dur_s * 0.4:
+            kind = "locked_sleep"
+        elif af_s >= dur_s * 0.4:
+            kind = "afk"
+        else:
+            kind = "sensor_gap"
+
+        mob_in = [m for m in mobile_msgs if (gs - 60.0) <= m["ts"] <= (ge + 60.0)]
+        mk_in = [m for m in markers if (gs - 600.0) <= m["ts"] <= (ge + 600.0)]
+        gaps_out.append({
+            "start": fmt_local_time(datetime.fromtimestamp(gs, tz=timezone.utc)),
+            "end": fmt_local_time(datetime.fromtimestamp(ge, tz=timezone.utc)),
+            "duration_minutes": round(dur_s / 60.0, 1),
+            "kind": kind,
+            "locked_sleep_min": round(lk_s / 60.0, 1),
+            "afk_min": round(af_s / 60.0, 1),
+            "sensor_gap_min": round(sg_s / 60.0, 1),
+            "mobile_t3_prompts": [
+                {"time": m["time"], "project": m["project"], "title": m["title"][:60]}
+                for m in mob_in
+            ],
+            "markers_in_gap": [{"timestamp": m["timestamp"], "tag": m["tag"], "note": m["note"]} for m in mk_in],
+            "needs_explanation": (dur_s >= 20 * 60.0) and not mk_in,
+        })
+
+    # Calendar cross-check against aw-watcher-media mic_active.
+    focus_block_titles = {"block", "focus", "busy", "hold", "lunch", "gym", "workout"}
+    cal_check: list[dict] = []
+    for ev in comms.get("calendar_events") or []:
+        mic_min = round(interval_overlap_total([(ev["start_ts"], ev["end_ts"])], mic_ivs) / 60.0, 1)
+        is_focus = ev["title"].strip().lower() in focus_block_titles
+        ended = ev["end_ts"] <= now_ts + 300.0
+        no_mic = (not is_focus) and ended and (mic_min < 1.0)
+        cal_check.append({
+            "start": ev["start"],
+            "end": ev["end"],
+            "duration_minutes": ev["duration_minutes"],
+            "title": ev["title"],
+            "attendees_count": ev["attendees_count"],
+            "mic_active_minutes": mic_min,
+            "no_mic_detected": no_mic,
+            "status": "focus_block" if is_focus else ("pending_or_live" if not ended else ("mic_detected" if not no_mic else "no_mic_detected")),
+        })
+
+    marker_tags = {str(m.get("tag") or "").strip().lower() for m in markers}
+    missing_recommended = [t for t in ("meds", "wake", "p0") if t not in marker_tags]
+
+    # Build compact suggested batched questionnaire items.
+    suggested_questions: list[dict] = []
+    unexplained_gaps = [g for g in gaps_out if g["needs_explanation"]]
+    if unexplained_gaps:
+        gap_desc = "; ".join(
+            f"{g['start']}-{g['end']} ({g['duration_minutes']}m, {g['kind']}"
+            + (f", {len(g['mobile_t3_prompts'])} mobile prompts" if g["mobile_t3_prompts"] else "")
+            + ")"
+            for g in unexplained_gaps[:6]
+        )
+        suggested_questions.append({
+            "topic": "afk_gaps",
+            "question": f"What happened during these >20m away/AFK blocks? {gap_desc}",
+        })
+    no_mic_calls = [c for c in cal_check if c["no_mic_detected"]]
+    if no_mic_calls:
+        call_desc = "; ".join(f"{c['title']} ({c['start']}-{c['end']})" for c in no_mic_calls[:5])
+        suggested_questions.append({
+            "topic": "calendar_no_mic",
+            "question": f"Did you take these meetings (no laptop mic detected)? {call_desc}",
+        })
+    if "meds" in missing_recommended or "wake" in missing_recommended:
+        suggested_questions.append({
+            "topic": "meds_sleep",
+            "question": "What time did you wake up, and when/what dose did you take meds today?",
+        })
+    if "p0" in missing_recommended:
+        suggested_questions.append({
+            "topic": "daily_p0",
+            "question": "Any temporary hard-deadline P0s today outside normal outbound/customer work?",
+        })
+    if "outreach-manual" not in marker_tags:
+        suggested_questions.append({
+            "topic": "manual_outreach",
+            "question": "Any manual outreach sends outside Comms Hub today (Bookface, YC Messages, X DMs, SMS)?",
+        })
+
+    return {
+        "window": window_label,
+        "first_activity": fmt_local_time(datetime.fromtimestamp(first_ts, tz=timezone.utc)) if all_ts else None,
+        "gaps": gaps_out,
+        "calendar_mic_check": cal_check,
+        "markers": [{"timestamp": m["timestamp"], "tag": m["tag"], "note": m["note"]} for m in markers],
+        "missing_recommended_markers": missing_recommended,
+        "suggested_questions": suggested_questions,
+    }
+
+
+def render_gaps_markdown(gaps: dict) -> str:
+    lines = [
+        f"# Gaps, Calendar Mic-Check & Markers ({gaps['window']})",
+        f"_First activity: {gaps.get('first_activity') or '-'} | Missing markers: {', '.join(gaps['missing_recommended_markers']) or 'none'}_",
+        "",
+        "## 1. Away / AFK / Sensor Gaps (>=15m)",
+    ]
+    if not gaps["gaps"]:
+        lines.append("- None.")
+    for g in gaps["gaps"]:
+        mob = f" | **{len(g['mobile_t3_prompts'])} mobile T3 prompts**" if g["mobile_t3_prompts"] else ""
+        mk = f" | markers: {', '.join(m['tag'] for m in g['markers_in_gap'])}" if g["markers_in_gap"] else ""
+        lines.append(f"- {g['start']}-{g['end']} (**{g['duration_minutes']}m**, `{g['kind']}`){mob}{mk}")
+
+    lines += ["", "## 2. Calendar vs. Laptop Mic"]
+    if not gaps["calendar_mic_check"]:
+        lines.append("- No calendar events in window.")
+    for c in gaps["calendar_mic_check"]:
+        flag = " **[NO_MIC_DETECTED]**" if c["no_mic_detected"] else ""
+        lines.append(f"- {c['start']}-{c['end']} ({c['duration_minutes']}m): {c['title']} | mic: {c['mic_active_minutes']}m{flag}")
+
+    lines += ["", "## 3. Logged Markers"]
+    if not gaps["markers"]:
+        lines.append("- None logged.")
+    for m in gaps["markers"]:
+        note = f": {m['note']}" if m["note"] else ""
+        lines.append(f"- {m['timestamp']} `{m['tag']}`{note}")
+
+    if gaps["suggested_questions"]:
+        lines += ["", "## 4. Batched Gap Questions for User"]
+        for q in gaps["suggested_questions"]:
+            lines.append(f"- `[{q['topic']}]` {q['question']}")
+    return "\n".join(lines)
+
+
+def export_slices(
+    start: datetime,
+    end: datetime,
+    window_label: str,
+    out_dir: Path,
+    n_slices: int,
+    desktop_raw: dict,
+    comms: dict,
+    max_chars: int = 1200,
+    db_path: Path = DEFAULT_T3_DB,
+) -> dict:
+    """Export N chronological Markdown slices interleaving T3 transcripts, 5-min AW+cadence blocks, and Comms Hub events."""
+    n_slices = max(1, min(12, int(n_slices)))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    start_iso = start.isoformat().replace("+00:00", "Z")
+    end_iso = end.isoformat().replace("+00:00", "Z")
+    tz = local_tz()
+
+    # Chronological items: (ts, kind, markdown_block)
+    items: list[tuple[float, str, str]] = []
+
+    # 1. T3 top-level user + assistant transcript excerpts
+    if db_path.exists():
+        conn = open_ro_sqlite(db_path)
+        try:
+            projects = {r["project_id"]: (r["title"] or r["project_id"]) for r in conn.execute("SELECT project_id, title FROM projection_projects")}
+            threads = {}
+            for r in conn.execute(
+                """
+                SELECT thread_id, project_id, title,
+                       COALESCE(json_extract(payload_json, '$.lineage.relationshipToParent'), '') AS rel
+                FROM orchestration_v2_projection_threads
+                """
+            ):
+                if r["rel"] == "subagent":
+                    continue
+                threads[r["thread_id"]] = (projects.get(r["project_id"], r["project_id"]), r["title"] or "(untitled)")
+
+            rows = conn.execute(
+                """
+                SELECT
+                    thread_id,
+                    role,
+                    created_at,
+                    COALESCE(json_extract(payload_json, '$.createdBy'), role) AS created_by,
+                    COALESCE(json_extract(payload_json, '$.creationSource'), 'web') AS csrc,
+                    COALESCE(json_extract(payload_json, '$.text'), '') AS text
+                FROM orchestration_v2_projection_messages
+                WHERE role IN ('user', 'assistant')
+                  AND created_at >= ? AND created_at <= ?
+                ORDER BY created_at ASC
+                """,
+                (start_iso, end_iso),
+            ).fetchall()
+
+            for r in rows:
+                th = threads.get(r["thread_id"])
+                if th is None:
+                    continue
+                if r["role"] == "user" and r["created_by"] != "user":
+                    continue
+                dt = parse_iso(r["created_at"])
+                if dt is None:
+                    continue
+                txt = str(r["text"] or "").strip()
+                if not txt:
+                    continue
+                if len(txt) > max_chars:
+                    txt = txt[:max_chars] + f"\n...[truncated, {len(r['text'])} chars total]"
+                proj, title = th
+                role_tag = f"USER [{r['csrc']}]" if r["role"] == "user" else "ASSISTANT"
+                block = (
+                    f"### {fmt_local_time(dt)} | T3 {role_tag} | {proj} / {title}\n"
+                    f"{txt}\n"
+                )
+                items.append((dt.timestamp(), "t3_msg", block))
+        finally:
+            conn.close()
+
+    # 2. 5-minute ActivityWatch + evdev input cadence summaries
+    if desktop_raw.get("available"):
+        bucket_5m: dict[int, dict] = defaultdict(lambda: {
+            "active_sec": 0.0,
+            "where": Counter(),
+            "keys": 0,
+            "clicks": 0,
+            "calls_sec": 0.0,
+        })
+        for seg in desktop_raw.get("segments") or []:
+            if _is_ignored_web_or_chrome(seg["app"], seg["domain"], seg.get("url", ""), seg["title"]):
+                continue
+            b_idx = int(seg["s"] // 300)
+            b = bucket_5m[b_idx]
+            b["active_sec"] += seg["dur"]
+            if seg.get("category") == "calls":
+                b["calls_sec"] += seg["dur"]
+            where = seg["domain"] or seg.get("git_repo") or seg["app"]
+            t_short = seg["title"][:45] if seg["title"] else ""
+            lbl = f"{where} ({t_short})" if t_short and t_short.lower() != where.lower() else where
+            b["where"][lbl] += seg["dur"]
+        for s, _e, d in desktop_raw.get("input_events") or []:
+            b_idx = int(s // 300)
+            bucket_5m[b_idx]["keys"] += int(d.get("key_events") or 0)
+            bucket_5m[b_idx]["clicks"] += int(d.get("click_events") or 0)
+
+        for b_idx in sorted(bucket_5m.keys()):
+            b = bucket_5m[b_idx]
+            if b["active_sec"] < 15.0 and b["keys"] < 5:
+                continue
+            bs = b_idx * 300.0
+            be = bs + 300.0
+            act_m = round(b["active_sec"] / 60.0, 1)
+            kpm = round(b["keys"] / max(b["active_sec"] / 60.0, 0.5), 1)
+            top_w = ", ".join(f"{k} {round(v/60.0, 1)}m" for k, v in b["where"].most_common(3))
+            call_note = f" | CALL {round(b['calls_sec']/60.0, 1)}m" if b["calls_sec"] >= 15.0 else ""
+            s_lbl = fmt_local_time(datetime.fromtimestamp(bs, tz=timezone.utc))
+            e_lbl = fmt_local_time(datetime.fromtimestamp(be, tz=timezone.utc))
+            block = f"- **{s_lbl}-{e_lbl}** [AW 5m] active {act_m}m | keys {b['keys']} ({kpm} kpm), clicks {b['clicks']}{call_note} | {top_w}\n"
+            items.append((bs, "aw_5m", block))
+
+        # 3. Markers
+        for m in desktop_raw.get("markers") or []:
+            note = f": {m['note']}" if m["note"] else ""
+            items.append((m["ts"], "marker", f"- **{m['timestamp']}** [MARKER] `{m['tag']}`{note}\n"))
+
+    # 4. Comms Hub chronological events
+    for ts, line in (comms.get("_internal", {}).get("chrono_events") or []):
+        t_lbl = fmt_local_time(datetime.fromtimestamp(ts, tz=timezone.utc))
+        items.append((ts, "comms", f"- **{t_lbl}** {line}\n"))
+
+    items.sort(key=lambda x: x[0])
+
+    # Partition chronologically into N roughly equal character-weight slices.
+    slices_meta: list[dict] = []
+    if not items:
+        for idx in range(1, n_slices + 1):
+            p = out_dir / f"slice_{idx}.md"
+            p.write_text(f"# Telemetry Slice {idx}/{n_slices} ({window_label})\n\n(No events in window.)\n", encoding="utf-8")
+            slices_meta.append({
+                "index": idx, "path": str(p), "start": "-", "end": "-",
+                "items": 0, "t3_messages": 0, "aw_blocks": 0, "comms_events": 0, "bytes": p.stat().st_size,
+            })
+        return {"window": window_label, "out_dir": str(out_dir), "total_items": 0, "slices": slices_meta}
+
+    total_chars = sum(len(x[2]) for x in items)
+    target_per_slice = max(1, total_chars / n_slices)
+    partitions: list[list[tuple[float, str, str]]] = []
+    cur_part: list[tuple[float, str, str]] = []
+    cur_chars = 0
+    for idx_i, item in enumerate(items):
+        cur_part.append(item)
+        cur_chars += len(item[2])
+        remaining_items = len(items) - idx_i - 1
+        remaining_slices = n_slices - len(partitions) - 1
+        if remaining_slices > 0 and cur_chars >= target_per_slice and remaining_items >= remaining_slices:
+            partitions.append(cur_part)
+            cur_part = []
+            cur_chars = 0
+    if cur_part:
+        partitions.append(cur_part)
+    while len(partitions) < n_slices:
+        partitions.append([])
+
+    for idx, part in enumerate(partitions, start=1):
+        p = out_dir / f"slice_{idx}.md"
+        if part:
+            s_lbl = fmt_local_time(datetime.fromtimestamp(part[0][0], tz=timezone.utc))
+            e_lbl = fmt_local_time(datetime.fromtimestamp(part[-1][0], tz=timezone.utc))
+        else:
+            s_lbl, e_lbl = "-", "-"
+        t3_cnt = sum(1 for _, k, _ in part if k == "t3_msg")
+        aw_cnt = sum(1 for _, k, _ in part if k == "aw_5m")
+        cm_cnt = sum(1 for _, k, _ in part if k == "comms")
+        header = (
+            f"# Telemetry Slice {idx}/{n_slices} ({window_label})\n"
+            f"_Time range: {s_lbl} to {e_lbl} | Items: {len(part)} (T3 msgs: {t3_cnt}, AW 5m blocks: {aw_cnt}, Comms: {cm_cnt})_\n\n"
+        )
+        body = "\n".join(x[2] for x in part) if part else "(No events in this slice.)\n"
+        p.write_text(header + body, encoding="utf-8")
+        slices_meta.append({
+            "index": idx,
+            "path": str(p),
+            "start": s_lbl,
+            "end": e_lbl,
+            "items": len(part),
+            "t3_messages": t3_cnt,
+            "aw_blocks": aw_cnt,
+            "comms_events": cm_cnt,
+            "bytes": p.stat().st_size,
+        })
+
+    return {
+        "window": window_label,
+        "out_dir": str(out_dir),
+        "total_items": len(items),
+        "slices": slices_meta,
+    }
+
+
+def compute_packet(
+    start: datetime,
+    end: datetime,
+    window_label: str,
+    aw: AWReader,
+    cat_cfg: dict,
+    use_llm: bool = True,
+    keep_raw_urls: bool = False,
+    min_gap_minutes: float = 15.0,
+) -> dict:
+    """Single-call comprehensive telemetry packet combining audit, hourly, gaps, comms, markers, and T3 summary."""
+    t3 = compute_t3_metrics(start, end)
+    desktop_raw = build_desktop_segments(aw, start, end, cat_cfg, keep_raw_urls=keep_raw_urls)
+    cli_sessions = load_cli_agent_sessions(start, end)
+    comms = compute_comms_detailed(start, end)
+    git_scorecard = collect_local_git_commits(start, end)
+
+    audit = compute_audit(
+        start,
+        end,
+        window_label,
+        aw,
+        cat_cfg,
+        use_llm=use_llm,
+        keep_raw_urls=keep_raw_urls,
+        t3=t3,
+        desktop_raw=desktop_raw,
+        cli_sessions=cli_sessions,
+        comms_scorecard=comms["_internal"]["scorecard"],
+        comms_context=comms["_internal"]["comms_context"],
+        git_scorecard=git_scorecard,
+    )
+    hourly = compute_hourly(start, end, window_label, desktop_raw, t3, comms)
+    gaps = compute_gaps(start, end, window_label, desktop_raw, t3, comms, min_minutes=min_gap_minutes)
+    t3_compact = {
+        "available": t3.get("available", False),
+        "throughput": t3.get("throughput"),
+        "leverage": t3.get("leverage"),
+        "hitl_latency": t3.get("hitl_latency"),
+        "live_state": t3.get("live_state"),
+        "by_project": (t3.get("by_project") or [])[:8],
+    }
+
+    return {
+        "window": window_label,
+        "start_utc": start.isoformat().replace("+00:00", "Z"),
+        "end_utc": end.isoformat().replace("+00:00", "Z"),
+        "audit": audit,
+        "hourly": hourly,
+        "gaps": gaps,
+        "comms": strip_internal(comms),
+        "markers": gaps["markers"],
+        "t3_summary": t3_compact,
+    }
+
+
+def render_packet_markdown(packet: dict) -> str:
+    sections = [
+        render_audit_markdown(packet["audit"]),
+        "",
+        "---",
+        "",
+        render_hourly_markdown(packet["hourly"]),
+        "",
+        "---",
+        "",
+        render_gaps_markdown(packet["gaps"]),
+        "",
+        "---",
+        "",
+        render_comms_markdown(packet["comms"], packet["window"]),
+    ]
+    return "\n".join(sections)
+
+
 def _window_from_args(args) -> tuple[datetime, datetime, str]:
     return resolve_window(
         today=args.today,
@@ -2568,10 +3835,56 @@ def cmd_status(args) -> int:
             t3_ok = False
             t3_latest = str(exc)
 
+    # Collector health check directly from local AW SQLite DB (fast, read-only).
+    bucket_health: dict[str, dict] = {}
+    health_warnings: list[str] = []
+    now_ns = int(datetime.now(timezone.utc).timestamp() * 1e9)
+    if DEFAULT_AW_DB.exists():
+        try:
+            aconn = open_ro_sqlite(DEFAULT_AW_DB)
+            for bid, bname in aconn.execute("SELECT id, name FROM buckets ORDER BY name"):
+                cnt, mx = aconn.execute("SELECT count(*), max(endtime) FROM events WHERE bucketrow = ?", (bid,)).fetchone()
+                age_min = round((now_ns - int(mx)) / 60e9, 1) if mx else None
+                latest_s = fmt_local_dt(datetime.fromtimestamp(int(mx) / 1e9, tz=timezone.utc)) if mx else None
+                bucket_health[bname] = {"rows": int(cnt or 0), "latest": latest_s, "age_minutes": age_min}
+            aconn.close()
+        except Exception:
+            pass
+
+    if info is None:
+        health_warnings.append("CRITICAL: aw-server is unreachable on loopback.")
+    else:
+        required_prefixes = [
+            ("aw-watcher-window", "Window watcher (awatcher)"),
+            ("aw-watcher-afk", "AFK watcher (awatcher)"),
+            ("aw-watcher-input", "Evdev input cadence watcher"),
+            ("aw-watcher-media", "Media/call mic watcher (telemetry-enricher)"),
+            ("aw-watcher-terminal", "Terminal CWD watcher (telemetry-enricher)"),
+            ("aw-watcher-t3-activity", "T3 Code renderer activity hook"),
+        ]
+        for pref, desc in required_prefixes:
+            matched = [b for b in buckets.keys() if b.startswith(pref)]
+            if not matched:
+                health_warnings.append(f"MISSING BUCKET: {pref}* ({desc}) has not reported yet.")
+                continue
+            rows_sum = sum((bucket_health.get(b) or {}).get("rows", 0) for b in matched)
+            ages = [
+                (bucket_health.get(b) or {}).get("age_minutes")
+                for b in matched
+                if (bucket_health.get(b) or {}).get("age_minutes") is not None
+            ]
+            if rows_sum == 0:
+                health_warnings.append(f"ZERO EVENTS: {matched[0]} ({desc}) exists but has 0 events.")
+            elif ages and min(ages) > 24 * 60:
+                health_warnings.append(f"STALE (>24h): {matched[0]} ({desc}) last event {round(min(ages)/60.0, 1)}h ago.")
+
     overrides_count = len(triage_mod.list_overrides(DEFAULT_TRIAGE_DB, limit=1000))
     payload = {
+        "healthy": len(health_warnings) == 0,
+        "health_warnings": health_warnings,
         "aw_server": {"reachable": info is not None, "url": f"http://{args.host}:{args.port}", "info": info},
         "aw_buckets": sorted(buckets.keys()),
+        "bucket_health": bucket_health,
         "t3code_db": {"path": str(DEFAULT_T3_DB), "available": t3_ok, "total_runs": t3_runs, "latest_run": t3_latest},
         "triage_db": {"path": str(DEFAULT_TRIAGE_DB), "exists": DEFAULT_TRIAGE_DB.exists(), "overrides": overrides_count},
         "categories_file": {"path": str(DEFAULT_CATEGORIES), "exists": DEFAULT_CATEGORIES.exists()},
@@ -2581,7 +3894,16 @@ def cmd_status(args) -> int:
         print(json.dumps(payload, indent=2))
     else:
         print(f"aw-server ({payload['aw_server']['url']}): {'OK' if info else 'UNREACHABLE'}")
+        if health_warnings:
+            print("HEALTH WARNINGS:")
+            for w in health_warnings:
+                print(f"  [!] {w}")
+        else:
+            print("collector health: ALL OK")
         print(f"aw buckets ({len(payload['aw_buckets'])}): {', '.join(payload['aw_buckets']) or '(none yet)'}")
+        for bname in sorted(bucket_health.keys()):
+            bh = bucket_health[bname]
+            print(f"  - {bname}: {bh['rows']} rows (latest: {bh['latest'] or 'none'})")
         print(f"t3code DB ({DEFAULT_T3_DB}): {'OK' if t3_ok else 'MISSING'} ({t3_runs} runs, latest {t3_latest})")
         print(f"triage DB ({DEFAULT_TRIAGE_DB}): {'OK' if DEFAULT_TRIAGE_DB.exists() else 'will initialize on first audit'} ({overrides_count} manual overrides)")
         print(f"categories ({DEFAULT_CATEGORIES}): {'OK' if DEFAULT_CATEGORIES.exists() else 'default fallback'}")
@@ -2748,10 +4070,140 @@ def cmd_drift(args) -> int:
     return 0
 
 
+def cmd_hourly(args) -> int:
+    start, end, label = _window_from_args(args)
+    cat_cfg = load_categories()
+    aw = AWReader(args.host, args.port)
+    t3 = compute_t3_metrics(start, end)
+    desktop_raw = build_desktop_segments(aw, start, end, cat_cfg, keep_raw_urls=args.raw_urls)
+    comms = compute_comms_detailed(start, end)
+    hourly = compute_hourly(start, end, label, desktop_raw, t3, comms)
+    if args.json:
+        print(json.dumps(hourly, indent=2))
+    else:
+        print(render_hourly_markdown(hourly))
+    return 0
+
+
+def cmd_gaps(args) -> int:
+    start, end, label = _window_from_args(args)
+    cat_cfg = load_categories()
+    aw = AWReader(args.host, args.port)
+    t3 = compute_t3_metrics(start, end)
+    desktop_raw = build_desktop_segments(aw, start, end, cat_cfg, keep_raw_urls=args.raw_urls)
+    comms = compute_comms_detailed(start, end)
+    gaps = compute_gaps(start, end, label, desktop_raw, t3, comms, min_minutes=args.min_minutes)
+    if args.json:
+        print(json.dumps(gaps, indent=2))
+    else:
+        print(render_gaps_markdown(gaps))
+    return 0
+
+
+def cmd_comms(args) -> int:
+    start, end, label = _window_from_args(args)
+    comms = strip_internal(compute_comms_detailed(start, end))
+    comms["window"] = label
+    if args.json:
+        print(json.dumps(comms, indent=2))
+    else:
+        print(render_comms_markdown(comms, label))
+    return 0
+
+
+def cmd_slices(args) -> int:
+    start, end, label = _window_from_args(args)
+    cat_cfg = load_categories()
+    aw = AWReader(args.host, args.port)
+    desktop_raw = build_desktop_segments(aw, start, end, cat_cfg, keep_raw_urls=args.raw_urls)
+    comms = compute_comms_detailed(start, end)
+    manifest = export_slices(
+        start,
+        end,
+        label,
+        Path(args.out),
+        args.n,
+        desktop_raw,
+        comms,
+        max_chars=args.max_chars,
+    )
+    if args.json:
+        print(json.dumps(manifest, indent=2))
+    else:
+        print(f"Exported {len(manifest['slices'])} slices ({manifest['total_items']} items) to {manifest['out_dir']}:")
+        for s in manifest["slices"]:
+            print(f"- Slice {s['index']} ({s['start']}-{s['end']}): {s['path']} ({s['items']} items, {s['bytes']} bytes)")
+    return 0
+
+
+def cmd_packet(args) -> int:
+    start, end, label = _window_from_args(args)
+    cat_cfg = load_categories()
+    aw = AWReader(args.host, args.port)
+    packet = compute_packet(
+        start,
+        end,
+        label,
+        aw,
+        cat_cfg,
+        use_llm=not args.no_llm,
+        keep_raw_urls=args.raw_urls,
+        min_gap_minutes=args.min_gap_minutes,
+    )
+    if args.json:
+        print(json.dumps(packet, indent=2))
+    else:
+        print(render_packet_markdown(packet))
+    return 0
+
+
+MARK_PRESETS = {
+    "meds-20": ("meds", "20mg"),
+    "meds-10": ("meds", "10mg"),
+    "meds20": ("meds", "20mg"),
+    "meds10": ("meds", "10mg"),
+}
+
+
 def cmd_mark(args) -> int:
     aw = AWReader(args.host, args.port)
+    if args.list:
+        start, end, label = resolve_window(today=True)
+        buckets = aw.buckets()
+        marker_ids = _find_buckets(buckets, ("aw-watcher-markers",))
+        markers = []
+        for bid in marker_ids:
+            for ev in aw.events(bid, start, end):
+                dt = parse_iso(ev.get("timestamp"))
+                if dt is None:
+                    continue
+                d = ev.get("data") or {}
+                markers.append({
+                    "timestamp": fmt_local_dt(dt),
+                    "tag": str(d.get("tag") or ""),
+                    "note": str(d.get("note") or ""),
+                })
+        if args.json:
+            print(json.dumps({"window": label, "markers": markers}, indent=2))
+        else:
+            print(f"## Markers ({label})")
+            if not markers:
+                print("- None logged today.")
+            for m in markers:
+                note = f": {m['note']}" if m["note"] else ""
+                print(f"- {m['timestamp']} `{m['tag']}`{note}")
+        return 0
+    if not args.tag:
+        print("usage: telem mark <tag> [note]  (or telem mark --list)", file=sys.stderr)
+        return 2
+    raw_tag = args.tag.strip().lower()
     note = " ".join(args.note).strip()
-    res = aw.add_marker(args.tag, note)
+    if raw_tag in MARK_PRESETS:
+        tag, default_note = MARK_PRESETS[raw_tag]
+        note = f"{default_note} {note}".strip() if note else default_note
+    else:
+        tag = raw_tag
+    res = aw.add_marker(tag, note)
     if args.json:
         print(json.dumps(res, indent=2))
     else:
@@ -2843,9 +4295,36 @@ def build_parser() -> argparse.ArgumentParser:
     s_dr.add_argument("--min-minutes", type=float, default=5.0)
     s_dr.set_defaults(func=cmd_drift)
 
-    s_mk = sub.add_parser("mark", help="Log a quick personal marker (e.g. meds, stuck, walk)")
-    s_mk.add_argument("tag")
+    s_hr = sub.add_parser("hourly", help="Hourly table of active min, evdev keystrokes/kpm/clicks, T3 desktop vs mobile prompts, and Comms Hub")
+    add_window_flags(s_hr)
+    s_hr.set_defaults(func=cmd_hourly)
+
+    s_gp = sub.add_parser("gaps", help="Detect >15m AFK/locked/sensor gaps, calendar mic-check, mobile T3 prompts in gaps, and markers")
+    add_window_flags(s_gp)
+    s_gp.add_argument("--min-minutes", type=float, default=15.0)
+    s_gp.set_defaults(func=cmd_gaps)
+
+    s_cm = sub.add_parser("comms", help="Detailed Comms Hub drafts by status/hour + outbound raw_events grouped by recipient domain")
+    add_window_flags(s_cm)
+    s_cm.set_defaults(func=cmd_comms)
+
+    s_sl = sub.add_parser("slices", help="Export N chronological Markdown slices (T3 transcripts + 5m AW/cadence + Comms) for parallel workers")
+    add_window_flags(s_sl)
+    s_sl.add_argument("--out", default="/tmp/telem-slices", help="Output directory for slice_1.md..slice_N.md")
+    s_sl.add_argument("--n", type=int, default=4, help="Number of chronological slices (default 4)")
+    s_sl.add_argument("--max-chars", type=int, default=1200, help="Max chars per T3 message excerpt")
+    s_sl.set_defaults(func=cmd_slices)
+
+    s_pk = sub.add_parser("packet", help="Single-call bundle combining audit, hourly, gaps, comms, markers, and T3 summary")
+    add_window_flags(s_pk)
+    s_pk.add_argument("--no-llm", action="store_true", help="Skip Tier-2 LLM triage inside audit")
+    s_pk.add_argument("--min-gap-minutes", type=float, default=15.0)
+    s_pk.set_defaults(func=cmd_packet)
+
+    s_mk = sub.add_parser("mark", help="Log a quick personal marker (meds 20mg, wake, p0 <text>, outreach-manual +N, walk, stuck)")
+    s_mk.add_argument("tag", nargs="?", default=None)
     s_mk.add_argument("note", nargs="*")
+    s_mk.add_argument("--list", action="store_true", help="List today's logged markers")
     s_mk.add_argument("--json", action="store_true")
     s_mk.set_defaults(func=cmd_mark)
 

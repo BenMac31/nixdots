@@ -118,6 +118,8 @@ domains = [
   "calendar.google.com",
   "linkedin.com",
   "bookface.ycombinator.com",
+  "qm.ycombinator.com",
+  "messages.ycombinator.com",
   "ben-comms-hub.prairiedog-galaxy.ts.net",
 ]
 

@@ -36,6 +36,44 @@ let
     exec ${lib.getExe python} ${./mcp_server.py} "$@"
   '';
 
+  telemMarkMenuPkg = pkgs.writeShellScriptBin "telem-mark-menu" ''
+    set -euo pipefail
+    choices=$(cat <<'EOF'
+    meds 20mg
+    meds 10mg
+    wake
+    p0
+    outreach-manual +1
+    outreach-manual +5
+    walk
+    stuck
+    EOF
+    )
+    pick=$(printf '%s\n' "$choices" | ${pkgs.rofi}/bin/rofi -dmenu -i -p "telem mark" || true)
+    pick=$(printf '%s' "$pick" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    [ -z "$pick" ] && exit 0
+
+    tag="''${pick%% *}"
+    if [ "$pick" = "$tag" ]; then
+      note=""
+    else
+      note="''${pick#* }"
+    fi
+
+    if [ "$tag" = "p0" ] && [ -z "$note" ]; then
+      note=$(printf "" | ${pkgs.rofi}/bin/rofi -dmenu -p "Today's P0 deadline" || true)
+      note=$(printf '%s' "$note" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+      [ -z "$note" ] && exit 0
+    fi
+
+    if [ -n "$note" ]; then
+      out=$(${telemPkg}/bin/telem mark "$tag" "$note")
+    else
+      out=$(${telemPkg}/bin/telem mark "$tag")
+    fi
+    ${pkgs.libnotify}/bin/notify-send -a "telem" "Telemetry Marker" "$out"
+  '';
+
   enricherBin = pkgs.writeShellScript "telemetry-enricher" ''
     exec ${lib.getExe python} ${./enricher.py} \
       --host 127.0.0.1 \
@@ -121,6 +159,7 @@ in
       pkgs.awatcher
       telemPkg
       telemMcpPkg
+      telemMarkMenuPkg
     ];
 
     browser.extensions = lib.mkIf (config.browser.enable && cfg.browserExtension) {
@@ -213,6 +252,17 @@ in
         if [ ! -e "${goalsPath}" ]; then
           cp ${./goals.md} "${goalsPath}"
           chmod 644 "${goalsPath}"
+        fi
+        mkdir -p "${config.home.homeDirectory}/.agents/skills/daily-review"
+        cp ${./skills/daily-review/SKILL.md} "${config.home.homeDirectory}/.agents/skills/daily-review/SKILL.md"
+        chmod 644 "${config.home.homeDirectory}/.agents/skills/daily-review/SKILL.md"
+        if [ -d "${config.home.homeDirectory}/.claude/skills" ]; then
+          ln -sfn "../../.agents/skills/daily-review" "${config.home.homeDirectory}/.claude/skills/daily-review"
+        fi
+        if [ -d "${config.home.homeDirectory}/.codex/skills" ]; then
+          mkdir -p "${config.home.homeDirectory}/.codex/skills/daily-review"
+          cp ${./skills/daily-review/SKILL.md} "${config.home.homeDirectory}/.codex/skills/daily-review/SKILL.md"
+          chmod 644 "${config.home.homeDirectory}/.codex/skills/daily-review/SKILL.md"
         fi
         ${lib.optionalString cfg.wireMcp ''
           run ${lib.getExe pythonToml} ${./wire-mcp.py} "${config.home.profileDirectory}/bin/telem-mcp"

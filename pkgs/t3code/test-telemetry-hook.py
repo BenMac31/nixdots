@@ -29,6 +29,7 @@ def main() -> int:
     assert "t3code:telemetry-hook" in js, "missing opt-out localStorage toggle"
     assert "aw-watcher-t3-activity_" in js, "missing ActivityWatch bucket prefix"
     assert "JSON.stringify([payload])" in js, "aw-server-rust /events endpoint requires a JSON array"
+    assert "THREAD_RE" in js and "allUuids.length >= 2" in js, "missing /$environmentId/$threadId route extraction"
 
     # Privacy guard: ensure zero keylogging patterns in hook code.
     forbidden = [
