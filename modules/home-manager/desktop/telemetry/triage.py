@@ -9,18 +9,17 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
-import urllib.error
-import urllib.request
+import subprocess
+import tempfile
 
 
 VALID_BUCKETS = ("critical", "enabling", "tangential", "off-task", "drift")
 
 DEFAULT_TRIAGE_DB = Path(os.environ.get("TELEM_TRIAGE_DB", str(Path.home() / ".local/share/telemetry/triage.sqlite")))
 DEFAULT_GOALS_FILE = Path(os.environ.get("TELEM_GOALS", str(Path.home() / ".config/telemetry/goals.md")))
-DEFAULT_POOL_URL = os.environ.get("TELEM_AI_POOL_URL", "http://xiaserver:8317")
-DEFAULT_POOL_KEY_FILE = Path(os.environ.get("GRAPHIDE_POOL_KEY_FILE", str(Path.home() / ".config/graphide/pool-key")))
-DEFAULT_TRIAGE_MODELS = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "claude-haiku-4-5-20251001")
+DEFAULT_CODEX_MODELS = ("gpt-6-luna", "gpt-5.6-luna")
 
 OFF_TASK_HINTS = (
     "/projects/mic",
@@ -276,16 +275,83 @@ def _heuristic_fallback(unit: dict, p0_markers: list[str] | None = None) -> dict
     return {"bucket": "tangential", "confidence": 0.45, "reason": "Unclear strategic tie without LLM triage", "tier": "fallback", "model": ""}
 
 
-def _read_pool_key() -> str:
-    env_key = os.environ.get("GRAPHIDE_POOL_KEY", "").strip()
-    if env_key:
-        return env_key
-    if DEFAULT_POOL_KEY_FILE.exists():
+def resolve_codex_binary() -> str | None:
+    env_bin = os.environ.get("TELEM_CODEX_BIN", "").strip()
+    if env_bin and Path(env_bin).exists():
+        return env_bin
+    found = shutil.which("codex")
+    if found:
+        return found
+    for cand in (
+        Path.home() / ".nix-profile/bin/codex",
+        Path("/etc/profiles/per-user") / os.environ.get("USER", "greencheetah") / "bin/codex",
+        Path("/run/current-system/sw/bin/codex"),
+    ):
+        if cand.exists():
+            return str(cand)
+    return None
+
+
+def run_codex_json(
+    prompt: str,
+    schema: dict,
+    *,
+    models: tuple[str, ...] = DEFAULT_CODEX_MODELS,
+    timeout: float = 45.0,
+) -> tuple[dict | None, str]:
+    """Run structured JSON generation through the sanctioned `codex exec` CLI harness."""
+    codex_bin = resolve_codex_binary()
+    if not codex_bin:
+        return None, ""
+
+    for model in models:
         try:
-            return DEFAULT_POOL_KEY_FILE.read_text(encoding="utf-8").strip()
+            with tempfile.TemporaryDirectory(prefix="telem-codex-") as tmpdir:
+                schema_path = os.path.join(tmpdir, "schema.json")
+                out_path = os.path.join(tmpdir, "output.json")
+                Path(schema_path).write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
+                cmd = [
+                    codex_bin,
+                    "exec",
+                    "--ephemeral",
+                    "--skip-git-repo-check",
+                    "-s",
+                    "read-only",
+                    "--model",
+                    model,
+                    "--config",
+                    'model_reasoning_effort="low"',
+                    "--config",
+                    "features.codex_hooks=false",
+                    "--config",
+                    "features.hooks=false",
+                    "--config",
+                    "mcp_servers={}",
+                    "--output-schema",
+                    schema_path,
+                    "-o",
+                    out_path,
+                    "-",
+                ]
+                proc = subprocess.run(
+                    cmd,
+                    input=prompt,
+                    cwd=tmpdir,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                )
+                if proc.returncode != 0 or not os.path.exists(out_path):
+                    continue
+                raw = Path(out_path).read_text(encoding="utf-8", errors="ignore").strip()
+                if not raw:
+                    continue
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    return parsed, model
         except Exception:
-            return ""
-    return ""
+            continue
+    return None, ""
 
 
 def _call_llm_batch(
@@ -294,10 +360,6 @@ def _call_llm_batch(
     overrides: list[dict],
     comms_context: str = "",
 ) -> tuple[dict[str, dict], str]:
-    api_key = _read_pool_key()
-    if not api_key:
-        return {}, ""
-
     compact_units = []
     for u in batch:
         item = {
@@ -324,74 +386,63 @@ def _call_llm_batch(
 
     extra_ctx = f"\n\nToday's calendar/ops context:\n{comms_context}" if comms_context else ""
 
-    system_prompt = (
+    prompt = (
         "You are a ruthless, honest strategic triage classifier for a startup founder with ADHD.\n"
         "Classify each work unit into exactly ONE bucket: critical, enabling, tangential, off-task, or drift.\n"
         "Be skeptical of premature tooling/infra optimization and side projects disguised as work.\n"
-        "Return ONLY a JSON array of objects: "
-        '[{"unit_id": "...", "bucket": "critical|enabling|tangential|off-task|drift", "confidence": 0.0-1.0, "reason": "<one crisp line <=110 chars>"}].\n'
-        "No markdown fences, no commentary outside the JSON array."
-    )
-    user_prompt = (
+        "Return JSON matching the output schema with one crisp reason (<=110 chars) per unit.\n\n"
         f"Goals & rubric:\n{goals_text}{extra_ctx}{cal_lines}\n\n"
         f"Work units to classify:\n{json.dumps(compact_units, ensure_ascii=False)}"
     )
+    schema = {
+        "type": "object",
+        "properties": {
+            "items": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "unit_id": {"type": "string"},
+                        "bucket": {"type": "string", "enum": list(VALID_BUCKETS)},
+                        "confidence": {"type": "number"},
+                        "reason": {"type": "string"},
+                    },
+                    "required": ["unit_id", "bucket", "confidence", "reason"],
+                    "additionalProperties": False,
+                },
+            }
+        },
+        "required": ["items"],
+        "additionalProperties": False,
+    }
+    parsed, model = run_codex_json(prompt, schema, timeout=45.0)
+    if not isinstance(parsed, dict):
+        return {}, ""
+    raw_items = parsed.get("items")
+    if not isinstance(raw_items, list):
+        return {}, ""
 
-    for model in DEFAULT_TRIAGE_MODELS:
-        payload = {
-            "model": model,
-            "temperature": 0.1,
-            "max_tokens": 2000,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-        }
-        req = urllib.request.Request(
-            f"{DEFAULT_POOL_URL.rstrip('/')}/v1/chat/completions",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {api_key}",
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=20.0) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            content = data["choices"][0]["message"]["content"].strip()
-            # Strip accidental markdown code fences if present.
-            m = re.search(r"\[[\s\S]*\]", content)
-            if not m:
-                continue
-            parsed = json.loads(m.group(0))
-            if not isinstance(parsed, list):
-                continue
-            results: dict[str, dict] = {}
-            for item in parsed:
-                if not isinstance(item, dict):
-                    continue
-                uid = str(item.get("unit_id") or "")
-                bucket = str(item.get("bucket") or "").strip().lower()
-                if not uid or bucket not in VALID_BUCKETS:
-                    continue
-                try:
-                    conf = max(0.0, min(1.0, float(item.get("confidence") or 0.7)))
-                except (TypeError, ValueError):
-                    conf = 0.7
-                reason = str(item.get("reason") or "").strip()[:140]
-                results[uid] = {
-                    "bucket": bucket,
-                    "confidence": round(conf, 2),
-                    "reason": reason or f"LLM triage ({bucket})",
-                    "tier": "tier2-llm",
-                    "model": model,
-                }
-            if results:
-                return results, model
-        except Exception:
+    results: dict[str, dict] = {}
+    for item in raw_items:
+        if not isinstance(item, dict):
             continue
-    return {}, ""
+        uid = str(item.get("unit_id") or "")
+        bucket = str(item.get("bucket") or "").strip().lower()
+        if not uid or bucket not in VALID_BUCKETS:
+            continue
+        try:
+            conf = max(0.0, min(1.0, float(item.get("confidence") or 0.7)))
+        except (TypeError, ValueError):
+            conf = 0.7
+        reason = str(item.get("reason") or "").strip()[:140]
+        results[uid] = {
+            "bucket": bucket,
+            "confidence": round(conf, 2),
+            "reason": reason or f"LLM triage ({bucket})",
+            "tier": "tier2-codex",
+            "model": model,
+        }
+    return results, model
 
 
 def triage_units(

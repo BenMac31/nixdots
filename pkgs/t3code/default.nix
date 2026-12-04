@@ -43,6 +43,12 @@
 # Inline ./telemetry-hook.js into the renderer for zero-keylogging human
 # composing/reading/reviewing/waiting telemetry posted to local ActivityWatch.
 , telemetryHook ? true
+
+# Piggyback KPI classification on T3's sanctioned generateThreadTitle pipeline
+# and keep non-KPI threads in a collapsed (peekable) "After KPI" shelf (with
+# notifications suppressed) until xiaserver/checkin reports free_for_day or
+# free_for_week. Working threads stay visible while running.
+, kpiGate ? true
 }:
 
 stdenv.mkDerivation rec {
@@ -72,7 +78,7 @@ stdenv.mkDerivation rec {
   # plugin reaches a T3 command by dispatching a private Ctrl+Alt+Shift chord
   # that the table binds. A sequence pointing at an unbound chord eats the key
   # and does nothing, and nothing else would notice.
-  doCheck = vimComposer || fifoSidebar || idleOnlySidebar || localAcpIcons || antigravitySubagentSettlement || acpMcpFallback || telemetryHook;
+  doCheck = vimComposer || fifoSidebar || idleOnlySidebar || localAcpIcons || antigravitySubagentSettlement || acpMcpFallback || telemetryHook || kpiGate;
   checkPhase = ''
     runHook preCheck
     ${lib.optionalString vimComposer ''
@@ -96,6 +102,10 @@ stdenv.mkDerivation rec {
     ${lib.optionalString telemetryHook ''
       ${python3.interpreter} ${./test-telemetry-hook.py} ${./inject-telemetry.py} ${./telemetry-hook.js} ${./inject-vim.py}
     ''}
+    ${lib.optionalString kpiGate ''
+      ${python3.interpreter} ${./test-kpi-gate-server.py} ${./patch-kpi-gate-server.py}
+      ${python3.interpreter} ${./test-kpi-gate-sidebar.py} ${./patch-kpi-gate-sidebar.py} ${./patch-idle-only-sidebar.py}
+    ''}
     runHook postCheck
   '';
 
@@ -116,7 +126,7 @@ stdenv.mkDerivation rec {
   # native modules that have to stay real files. inject-vim.py,
   # patch-fifo-sidebar.py, and patch-idle-only-sidebar.py rewrite only their
   # target entries in place and leave the rest byte-identical.
-  postInstall = lib.optionalString (vimComposer || fifoSidebar || idleOnlySidebar || refreshAgent || localAcpIcons || antigravityIsolation || antigravitySubagentSettlement || acpMcpFallback || telemetryHook) ''
+  postInstall = lib.optionalString (vimComposer || fifoSidebar || idleOnlySidebar || refreshAgent || localAcpIcons || antigravityIsolation || antigravitySubagentSettlement || acpMcpFallback || telemetryHook || kpiGate) ''
     chmod u+w $out/lib/t3code/resources/app.asar
     ${lib.optionalString vimComposer ''
       ${python3.interpreter} ${./inject-vim.py} \
@@ -136,6 +146,13 @@ stdenv.mkDerivation rec {
     ''}
     ${lib.optionalString idleOnlySidebar ''
       ${python3.interpreter} ${./patch-idle-only-sidebar.py} \
+        $out/lib/t3code/resources/app.asar
+    ''}
+    ${lib.optionalString kpiGate ''
+      ${python3.interpreter} ${./patch-kpi-gate-server.py} \
+        $out/lib/t3code/resources/app.asar \
+        ${./inject-vim.py}
+      ${python3.interpreter} ${./patch-kpi-gate-sidebar.py} \
         $out/lib/t3code/resources/app.asar
     ''}
     ${lib.optionalString refreshAgent ''
@@ -178,7 +195,7 @@ stdenv.mkDerivation rec {
       --add-flags $out/lib/t3code/resources/app.asar/apps/server/dist/bin.mjs
   '';
 
-  passthru = { inherit vimComposer fifoSidebar idleOnlySidebar refreshAgent localAcpIcons antigravityIsolation antigravitySubagentSettlement acpMcpFallback telemetryHook; };
+  passthru = { inherit vimComposer fifoSidebar idleOnlySidebar refreshAgent localAcpIcons antigravityIsolation antigravitySubagentSettlement acpMcpFallback telemetryHook kpiGate; };
 
   meta = {
     description = "Desktop app for coding agents"

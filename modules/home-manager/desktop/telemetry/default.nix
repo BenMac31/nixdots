@@ -16,7 +16,10 @@ let
     mkdir -p $out
     cp ${./telem.py} $out/telem.py
     cp ${./triage.py} $out/triage.py
+    cp ${./kpi_gate.py} $out/kpi_gate.py
   '';
+
+  checkinUrl = "https://xiaserver.prairiedog-galaxy.ts.net/checkin";
 
   telemPkg = pkgs.writeShellScriptBin "telem" ''
     export PYTHONPATH="${telemLibDir}''${PYTHONPATH:+:$PYTHONPATH}"
@@ -27,7 +30,8 @@ let
     export TELEM_TRIAGE_DB="''${TELEM_TRIAGE_DB:-${triageDbPath}}"
     export TELEM_CATEGORIES="''${TELEM_CATEGORIES:-${categoriesPath}}"
     export TELEM_GOALS="''${TELEM_GOALS:-${goalsPath}}"
-    export TELEM_AI_POOL_URL="''${TELEM_AI_POOL_URL:-${poolUrl}}"
+    export TELEM_CHECKIN_URL="''${TELEM_CHECKIN_URL:-${checkinUrl}}"
+    export TELEM_CODEX_BIN="''${TELEM_CODEX_BIN:-${config.home.profileDirectory}/bin/codex}"
     exec ${lib.getExe python} ${telemLibDir}/telem.py "$@"
   '';
 
@@ -75,6 +79,13 @@ let
   '';
 
   enricherBin = pkgs.writeShellScript "telemetry-enricher" ''
+    export PYTHONPATH="${telemLibDir}''${PYTHONPATH:+:$PYTHONPATH}"
+    export TELEM_T3_DB="''${TELEM_T3_DB:-${cfg.t3StateDb}}"
+    export TELEM_TRIAGE_DB="''${TELEM_TRIAGE_DB:-${triageDbPath}}"
+    export TELEM_GOALS="''${TELEM_GOALS:-${goalsPath}}"
+    export TELEM_CHECKIN_URL="''${TELEM_CHECKIN_URL:-${checkinUrl}}"
+    export TELEM_CODEX_BIN="''${TELEM_CODEX_BIN:-${config.home.profileDirectory}/bin/codex}"
+    export PATH="${config.home.profileDirectory}/bin:${pkgs.coreutils}/bin:''${PATH:-/run/current-system/sw/bin}"
     exec ${lib.getExe python} ${./enricher.py} \
       --host 127.0.0.1 \
       --port ${toString cfg.port} \

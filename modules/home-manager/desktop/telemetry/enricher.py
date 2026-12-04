@@ -123,8 +123,13 @@ class AWClient:
             return False
 
 
-def start_cors_forwarder(aw_host: str, aw_port: int, proxy_port: int) -> ThreadingHTTPServer | None:
-    """Loopback-only forwarder allowing T3 Code renderer to post to aw-watcher-t3-activity_*."""
+def start_cors_forwarder(
+    aw_host: str,
+    aw_port: int,
+    proxy_port: int,
+    kpi_service=None,
+) -> ThreadingHTTPServer | None:
+    """Loopback-only forwarder allowing T3 Code renderer/server to reach AW and KPI gate API."""
     upstream = f"http://{aw_host}:{aw_port}"
     allowed_re = re.compile(r"^/api/0/(info|buckets/aw-watcher-t3-activity_[^/?#]+(/(events|heartbeat))?(\?.*)?)$")
 
@@ -140,12 +145,104 @@ def start_cors_forwarder(aw_host: str, aw_port: int, proxy_port: int) -> Threadi
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
+        def _send_json(self, status: int, payload: dict):
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self._send_cors()
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json(self) -> dict:
+            length = int(self.headers.get("Content-Length") or "0")
+            if length <= 0:
+                return {}
+            raw = self.rfile.read(min(length, 262144))
+            try:
+                parsed = json.loads(raw.decode("utf-8"))
+                return parsed if isinstance(parsed, dict) else {}
+            except Exception:
+                return {}
+
+        def _handle_kpi_gate(self, method: str) -> bool:
+            path = urllib.parse.urlparse(self.path).path
+            if not path.startswith("/api/kpi-gate/"):
+                return False
+            if kpi_service is None:
+                self._send_json(503, {"error": "kpi_gate_unavailable"})
+                return True
+            try:
+                if method == "GET" and path == "/api/kpi-gate/state":
+                    self._send_json(200, kpi_service.get_state())
+                    return True
+                if method == "GET" and path == "/api/kpi-gate/prompt-context":
+                    self._send_json(200, kpi_service.get_prompt_context())
+                    return True
+                if method == "POST" and path == "/api/kpi-gate/verdict":
+                    body = self._read_json()
+                    import kpi_gate
+                    res = kpi_gate.record_verdict(
+                        body.get("threadId") or body.get("thread_id") or "",
+                        body.get("kpiGate") or body.get("verdict") or "",
+                        reason=body.get("kpiReason") or body.get("reason") or "",
+                        source=body.get("source") or "t3-title",
+                        model=body.get("model") or "",
+                        environment_id=body.get("environmentId") or body.get("environment_id") or "",
+                        project=body.get("project") or body.get("projectTitle") or "",
+                        title=body.get("title") or "",
+                        prompt_count=int(body.get("promptCount") or body.get("prompt_count") or 0),
+                        kpi_date=body.get("kpiDate") or body.get("kpi_date"),
+                        goals_hash=body.get("goalsHash") or body.get("goals_hash") or "",
+                        db_path=kpi_service.triage_db,
+                    )
+                    self._send_json(200, {"ok": True, "verdict": res})
+                    return True
+                if method == "POST" and path == "/api/kpi-gate/classify":
+                    body = self._read_json()
+                    items = body.get("threads") if isinstance(body.get("threads"), list) else [body]
+                    out = {}
+                    for it in items[:50]:
+                        if not isinstance(it, dict):
+                            continue
+                        tid = str(it.get("threadId") or it.get("thread_id") or "").strip()
+                        if tid:
+                            out[tid] = kpi_service.enqueue_classify(it)
+                    self._send_json(200, {"ok": True, "results": out})
+                    return True
+                if method == "POST" and path == "/api/kpi-gate/override":
+                    body = self._read_json()
+                    import kpi_gate
+                    tids = body.get("threadIds") if isinstance(body.get("threadIds"), list) else [body.get("threadId") or body.get("thread_id")]
+                    verdict = str(body.get("verdict") or "")
+                    note = str(body.get("note") or "")
+                    results = []
+                    for tid in tids:
+                        if tid:
+                            results.append(kpi_gate.set_kpi_override(str(tid), verdict, note=note, db_path=kpi_service.triage_db))
+                    self._send_json(200, {"ok": True, "results": results, "state": kpi_service.get_state()})
+                    return True
+                if method == "POST" and path == "/api/kpi-gate/refresh":
+                    kpi = kpi_service.refresh_kpi()
+                    self._send_json(200, {"ok": True, "kpi": kpi})
+                    return True
+                self._send_json(404, {"error": "not_found"})
+                return True
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+                return True
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
+                return True
+
         def do_OPTIONS(self):
             self.send_response(204)
             self._send_cors()
             self.end_headers()
 
         def _proxy(self, method: str):
+            if self._handle_kpi_gate(method):
+                return
             if not allowed_re.match(self.path):
                 self.send_response(403)
                 self._send_cors()
@@ -601,7 +698,15 @@ def main() -> int:
 
     hostname = socket.gethostname()
     aw = AWClient(args.host, args.port, hostname)
-    proxy_srv = start_cors_forwarder(args.host, args.port, args.proxy_port)
+    t3_db = Path(args.t3_db)
+    kpi_svc = None
+    try:
+        import kpi_gate
+        kpi_svc = kpi_gate.KpiGateService(t3_db=t3_db)
+        kpi_svc.start()
+    except Exception:
+        kpi_svc = None
+    proxy_srv = start_cors_forwarder(args.host, args.port, args.proxy_port, kpi_service=kpi_svc)
     sleep_watcher = SleepWatcher(args.dbus_monitor)
     sleep_watcher.start()
 
@@ -612,7 +717,6 @@ def main() -> int:
     t3_bucket = f"aw-watcher-t3code_{hostname}"
     markers_bucket = f"aw-watcher-markers_{hostname}"
 
-    t3_db = Path(args.t3_db)
     pomo_path = Path(args.pomodoro_state)
 
     last_wall = time.time()
@@ -666,6 +770,11 @@ def main() -> int:
                 time.sleep(0.5)
     finally:
         sleep_watcher.stop()
+        if kpi_svc is not None:
+            try:
+                kpi_svc.stop()
+            except Exception:
+                pass
         if proxy_srv is not None:
             try:
                 proxy_srv.shutdown()

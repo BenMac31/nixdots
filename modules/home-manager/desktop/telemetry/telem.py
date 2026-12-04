@@ -4247,6 +4247,138 @@ def add_window_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--json", action="store_true", help="Output JSON")
 
 
+def cmd_kpi(args: argparse.Namespace) -> int:
+    import kpi_gate
+
+    action = (args.action or "status").lower()
+    if action == "unlock":
+        reason = " ".join(args.rest or []).strip() or "Manual CLI unlock"
+        res = kpi_gate.set_manual_unlock(reason, db_path=DEFAULT_TRIAGE_DB)
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(f"KPI gate unlocked for {res['date']}: {res['reason']}")
+        return 0
+
+    if action == "lock":
+        removed = kpi_gate.clear_manual_unlock(db_path=DEFAULT_TRIAGE_DB)
+        if args.json:
+            print(json.dumps({"cleared": removed}))
+        else:
+            print("Manual KPI unlock cleared for today." if removed else "No manual KPI unlock was active today.")
+        return 0
+
+    if action in ("allow", "fire", "defer", "clear"):
+        rest = list(args.rest or [])
+        if not rest:
+            print(f"Usage: telem kpi {action} <thread_id> [note]", file=sys.stderr)
+            return 2
+        tid = rest[0]
+        note = " ".join(rest[1:]).strip()
+        verdict = {
+            "allow": "allow_kpi",
+            "fire": "allow_urgent_fire",
+            "defer": "gate_defer",
+            "clear": "clear",
+        }[action]
+        res = kpi_gate.set_kpi_override(tid, verdict, note=note, db_path=DEFAULT_TRIAGE_DB)
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(f"{tid} -> {res.get('verdict', 'cleared')}" + (f" ({note})" if note else ""))
+        return 0
+
+    if action == "calibrate":
+        limit = max(1, min(60, int(args.limit or 25)))
+        threads = kpi_gate.read_t3_threads_from_db(DEFAULT_T3_DB, limit=limit, include_settled=bool(args.all))
+        snap = kpi_gate.fetch_checkin_today()
+        ctx = kpi_gate.build_prompt_context(snap, db_path=DEFAULT_TRIAGE_DB, goals_path=DEFAULT_GOALS)
+        rows = []
+        for th in threads:
+            tid = th["thread_id"]
+            t1 = kpi_gate.tier1_gate_classify(th["project"], th["title"], th["prompts"])
+            if t1 is not None:
+                res = t1
+            elif args.no_llm:
+                res = {"verdict": "gate_defer", "reason": "No Tier-1 match (--no-llm)", "source": "dry-run", "model": ""}
+            else:
+                res = kpi_gate.classify_with_codex(
+                    thread_id=tid,
+                    project=th["project"],
+                    title=th["title"],
+                    prompts=th["prompts"],
+                    prompt_context_text=ctx["text"],
+                ) or {"verdict": "gate_defer", "reason": "codex fallback unavailable", "source": "fallback", "model": ""}
+            if args.save and res.get("verdict"):
+                kpi_gate.record_verdict(
+                    tid,
+                    res["verdict"],
+                    reason=res.get("reason", ""),
+                    source=res.get("source", "calibrate"),
+                    model=res.get("model", ""),
+                    project=th["project"],
+                    title=th["title"],
+                    prompt_count=th["prompt_count"],
+                    kpi_date=ctx["kpiDate"],
+                    goals_hash=ctx["goalsHash"],
+                    db_path=DEFAULT_TRIAGE_DB,
+                )
+            rows.append({
+                "thread_id": tid,
+                "project": th["project"],
+                "title": th["title"],
+                "prompts": th["prompt_count"],
+                **res,
+            })
+        if args.json:
+            print(json.dumps(rows, indent=2, ensure_ascii=False))
+        else:
+            for r in rows:
+                tag = "DEFER" if r["verdict"] == "gate_defer" else ("FIRE " if r["verdict"] == "allow_urgent_fire" else "KPI  ")
+                print(f"[{tag}] {r['thread_id'][:8]} | {r['project'][:18]:<18} | {r['title'][:42]:<42} | {r['source']:<14} | {r['reason']}")
+        return 0
+
+    # Default: status / refresh
+    svc = kpi_gate.KpiGateService(t3_db=DEFAULT_T3_DB, triage_db=DEFAULT_TRIAGE_DB, goals_path=DEFAULT_GOALS)
+    svc.refresh_kpi()
+    state = svc.get_state()
+    if args.json:
+        print(json.dumps(state, indent=2, ensure_ascii=False))
+        return 0
+
+    kpi = state["kpi"]
+    status_label = "UNLOCKED" if kpi.get("unlocked") else "GATED"
+    reasons = []
+    if kpi.get("free_for_day"):
+        reasons.append("free_for_day")
+    if kpi.get("free_for_week"):
+        reasons.append("free_for_week")
+    if kpi.get("manual_unlock"):
+        reasons.append(f"manual ({kpi['manual_unlock']['reason']})")
+    suffix = f" ({', '.join(reasons)})" if reasons else ""
+    print(f"KPI Gate [{kpi.get('date')}]: {status_label}{suffix}")
+    for it in kpi.get("items") or []:
+        val = "?" if it.get("value") is None else str(it.get("value"))
+        wk = "?" if it.get("week_total") is None else str(it.get("week_total"))
+        mark = "DONE" if it.get("done") else "open"
+        print(f"  - {it['short']:<20} {val}/{it['daily_target']} {it['unit']} (week {wk}/{it['weekly_target']}) [{mark}]")
+
+    eff = state.get("effective") or {}
+    threads = kpi_gate.read_t3_threads_from_db(DEFAULT_T3_DB, limit=25, include_settled=False)
+    if threads:
+        print("\nActive T3 threads:")
+        for th in threads:
+            e = eff.get(th["thread_id"])
+            if e:
+                tag = "DEFER" if e["gated"] else ("FIRE " if e["verdict"] == "allow_urgent_fire" else "KPI  ")
+                note = f"{e['source']}: {e['reason']}"
+            else:
+                tag = "UNCLS"
+                note = "not classified yet"
+            print(f"  [{tag}] {th['thread_id'][:8]} | {th['project'][:16]:<16} | {th['title'][:40]:<40} | {note}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="telem", description="Personal ADHD telemetry, T3 Code metrics & strategic audit CLI (v2)")
     p.add_argument("--host", default=DEFAULT_AW_HOST)
@@ -4333,6 +4465,16 @@ def build_parser() -> argparse.ArgumentParser:
     s_sql.add_argument("--db", choices=["t3", "aw", "triage"], default="t3")
     s_sql.add_argument("--limit", type=int, default=200)
     s_sql.set_defaults(func=cmd_sql)
+
+    s_kpi = sub.add_parser("kpi", help="Inspect or manage T3 Code KPI gate (status, allow, fire, defer, clear, unlock, lock, calibrate)")
+    s_kpi.add_argument("action", nargs="?", default="status", choices=["status", "allow", "fire", "defer", "clear", "unlock", "lock", "refresh", "calibrate"])
+    s_kpi.add_argument("rest", nargs="*", help="thread_id [note] or unlock reason")
+    s_kpi.add_argument("--limit", type=int, default=25, help="Max threads for calibrate")
+    s_kpi.add_argument("--all", action="store_true", help="Include settled threads in calibrate")
+    s_kpi.add_argument("--no-llm", action="store_true", help="Tier-1 only dry-run in calibrate")
+    s_kpi.add_argument("--save", action="store_true", help="Persist calibrate verdicts into triage.sqlite")
+    s_kpi.add_argument("--json", action="store_true")
+    s_kpi.set_defaults(func=cmd_kpi)
 
     return p
 
