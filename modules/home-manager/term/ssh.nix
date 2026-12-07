@@ -26,7 +26,7 @@
         # XiaServer accepts only the voxi key, for graphide-build. IdentitiesOnly
         # offers an agent key only where a block names it.
         xiaserver = {
-          header = "Host xiaserver xiaserver.tail028f45.ts.net 100.96.50.71 10.0.0.35 10.0.0.100";
+          header = "Host xiaserver xiaserver.prairiedog-galaxy.ts.net xiaserver.tail028f45.ts.net 100.127.129.20 100.96.50.71 10.0.0.35 10.0.0.100";
           User = "graphide-build";
           IdentityFile = "~/.ssh/id_ed25519_voxi";
         };
