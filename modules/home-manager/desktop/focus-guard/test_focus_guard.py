@@ -29,8 +29,8 @@ class FocusGuardTests(unittest.TestCase):
             self.assertTrue(allowed, f"T3Code must be allowed in {mode}")
             self.assertEqual(action, "allow")
 
-    def test_signal_and_proton_quarantined_unless_call_or_comms_pass(self) -> None:
-        for cls in ("signal", "proton-mail", "com.slack.Slack"):
+    def test_signal_quarantined_proton_always_allowed(self) -> None:
+        for cls in ("signal", "com.slack.Slack"):
             allowed, action, _ = fg.evaluate_window(
                 mode="normal", win_class=cls, title="Signal (24)", address="0x2", comms_gated=True
             )
@@ -43,18 +43,23 @@ class FocusGuardTests(unittest.TestCase):
             )
             self.assertTrue(allowed_call)
 
-            # Timed comms pass allows Signal/Proton.
+            # Timed comms pass allows Signal/Slack.
             allowed_pass, _, _ = fg.evaluate_window(
                 mode="comms", win_class=cls, title="Signal (24)", address="0x2", comms_gated=True
             )
             self.assertTrue(allowed_pass)
 
-    def test_outbound_blocks_distractions_and_arxiv_allows_prospect_sites(self) -> None:
+        # Proton Mail stays allowed so meeting links are never blocked.
+        ok_proton, _, _ = fg.evaluate_window(
+            mode="normal", win_class="proton-mail", title="Proton Mail", address="0x2b", comms_gated=True
+        )
+        self.assertTrue(ok_proton)
+
+    def test_outbound_blocks_entertainment_allows_research_and_browser_t3_switching(self) -> None:
         for bad_title in (
-            "(1) batuhan the fal guy (@isidentical) / X — LibreWolf",
             "Amazon.com : Bar Cart — LibreWolf",
-            "Analysis of arXiv 2204.09610 paper · QM · Web — LibreWolf",
             "Wide Putin Gif - Brave Search — LibreWolf",
+            "YouTube — LibreWolf",
         ):
             allowed, action, _ = fg.evaluate_window(
                 mode="outbound", win_class="librewolf", title=bad_title, address="0x3"
@@ -62,15 +67,22 @@ class FocusGuardTests(unittest.TestCase):
             self.assertFalse(allowed, f"expected blocked: {bad_title}")
             self.assertEqual(action, "bounce")
 
+        # Browser <-> T3Code research stays allowed even during outbound or switch storm!
         for ok_title in (
             "Comms Hub — LibreWolf",
             "fal.ai — LibreWolf",
+            "(1) batuhan the fal guy (@isidentical) / X — LibreWolf",
             "Conduct AI (Stealth) — Mutual Connections | Bookface — LibreWolf",
         ):
             allowed, _, _ = fg.evaluate_window(
                 mode="outbound", win_class="librewolf", title=ok_title, address="0x3"
             )
-            self.assertTrue(allowed, f"expected allowed: {ok_title}")
+            self.assertTrue(allowed, f"expected allowed in outbound: {ok_title}")
+            allowed_storm, _, _ = fg.evaluate_window(
+                mode="normal", win_class="librewolf", title=ok_title, address="0x3",
+                pinned_address="0x1111", storm_active=True,
+            )
+            self.assertTrue(allowed_storm, f"expected allowed during storm: {ok_title}")
 
     def test_ci_mode_blocks_bookface_and_allows_dev_docs_and_kitty(self) -> None:
         allowed_k, _, _ = fg.evaluate_window(mode="ci", win_class="kitty", title="graphide-ci-base", address="0x4")

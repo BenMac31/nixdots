@@ -69,10 +69,9 @@ ALWAYS_ALLOWED_TITLE_PATTERNS = (
     re.compile(r"ben-alarm|founder alarm", re.I),
 )
 
+# Proton Mail is excluded from auto-quarantine so meeting links are never blocked.
 COMMS_CLASSES = {
     "signal",
-    "proton-mail",
-    "proton mail",
     "com.slack.slack",
     "slack",
     "discord",
@@ -128,17 +127,17 @@ CODING_CLASSES = {
     "codium",
 }
 
-# Distraction browser titles blocked during switch storms and strict sprints.
+# Pure entertainment/shopping distractions blocked during switch storms and strict sprints.
+# Prospect research tools (X, Brave Search, GitHub, Bookface, Comms Hub) stay allowed in outbound.
 DISTRACTION_TITLE_PATTERNS = (
-    re.compile(r"\b/\s*X\b|\bX\s*[-–—]\s*LibreWolf|\bTwitter\b|x\.com", re.I),
     re.compile(r"amazon\.com|Amazon\.com", re.I),
     re.compile(r"youtube|yt\.chocolatemoo53|twitch\.tv|crunchyroll|netflix|hulu", re.I),
     re.compile(r"\breddit\b|old\.reddit|news\.ycombinator|hacker news", re.I),
-    re.compile(r"brave search|wide putin|giphy|tenor", re.I),
-    re.compile(r"\barxiv\b|analysis of arxiv", re.I),
+    re.compile(r"wide putin|giphy|tenor", re.I),
 )
 
 READING_BLOCKED_BROWSER_PATTERNS = DISTRACTION_TITLE_PATTERNS + (
+    re.compile(r"\b/\s*X\b|\bX\s*[-–—]\s*LibreWolf|\bTwitter\b|x\.com", re.I),
     re.compile(r"bookface|ycombinator\.com|qm\.ycombinator", re.I),
     re.compile(r"comms hub|ben-comms-hub|proton mail|gmail|outlook", re.I),
     re.compile(r"\bgithub\b|linear\.app|\bsentry\b|linkedin", re.I),
@@ -146,7 +145,6 @@ READING_BLOCKED_BROWSER_PATTERNS = DISTRACTION_TITLE_PATTERNS + (
 )
 
 OUTBOUND_BLOCKED_BROWSER_PATTERNS = DISTRACTION_TITLE_PATTERNS + (
-    re.compile(r"qm\.ycombinator\.com", re.I),
     re.compile(r"workatastartup\.com", re.I),
 )
 
@@ -362,16 +360,12 @@ def evaluate_window(
         return False, "bounce", f"CI deep work: {win_class} deferred"
 
     # Normal mode with always-on Switch-Storm Circuit Breaker + Workday Comms Gate.
+    # Never bounce normal browser <-> T3Code <-> terminal research switching!
     if storm_active:
         if cls in COMMS_CLASSES or cls in GAME_OR_DRIFT_CLASSES:
-            return False, "quarantine", "switch-storm cooldown: stay in your work window"
+            return False, "quarantine", "switch-storm cooldown: stay out of comms/games"
         if cls in BROWSER_CLASSES and _matches_any(DISTRACTION_TITLE_PATTERNS, ttl):
-            return False, "bounce", "switch-storm cooldown: distraction tab blocked"
-        if pinned_address and address and address.lower() != pinned_address.lower():
-            # During a storm, still allow T3 Code (already returned above) and coding terminals,
-            # but bounce random browser/other detours back to the pinned work window.
-            if cls not in CODING_CLASSES:
-                return False, "bounce", "switch-storm cooldown: hold focus for 90s"
+            return False, "bounce", "switch-storm cooldown: entertainment/shopping tab blocked"
 
     if comms_gated and cls in COMMS_CLASSES:
         return False, "quarantine", "workday comms gate active"
@@ -804,7 +798,14 @@ class FocusGuardDaemon:
                 self.last_work_class = win_class
             return
 
-        storm_active = self._record_switch_and_check_storm(cls_low, address)
+        is_distraction = (
+            cls_low in COMMS_CLASSES
+            or cls_low in GAME_OR_DRIFT_CLASSES
+            or (cls_low in BROWSER_CLASSES and _matches_any(DISTRACTION_TITLE_PATTERNS, title))
+        )
+        # Only count distraction/impulse switches toward the switch-storm circuit breaker so
+        # rapid T3Code <-> Browser <-> Terminal research loops never trigger false storms.
+        storm_active = self._record_switch_and_check_storm(cls_low, address) if is_distraction else (time.monotonic() < self.storm_until)
         dt = now_pt()
         comms_gated = bool(self.state.get("comms_gate_enabled", True)) and is_workday_comms_gated(dt, self.cfg)
         mode = self.state.get("mode", "normal")
