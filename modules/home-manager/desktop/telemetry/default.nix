@@ -17,6 +17,7 @@ let
     cp ${./telem.py} $out/telem.py
     cp ${./triage.py} $out/triage.py
     cp ${./kpi_gate.py} $out/kpi_gate.py
+    cp ${./meds_pk.py} $out/meds_pk.py
   '';
 
   checkinUrl = "https://xiaserver.prairiedog-galaxy.ts.net/checkin";
@@ -43,9 +44,26 @@ let
   telemMarkMenuPkg = pkgs.writeShellScriptBin "telem-mark-menu" ''
     set -euo pipefail
     choices=$(cat <<'EOF'
-    meds 20mg
-    meds 10mg
+    meds adderall-ir 10mg
+    meds adderall-ir 5mg
+    meds adderall-ir 15mg
+    meds adderall-ir 20mg
+    meds adderall-xr 20mg
+    meds vyvanse 30mg
+    meds
     wake
+    sleep
+    caffeine espresso
+    caffeine matcha
+    caffeine none
+    meal protein
+    meal acidic
+    meal fasted
+    side-effect calm
+    side-effect wired
+    side-effect flat
+    side-effect crash
+    side-effect anxious
     p0
     outreach-manual +1
     outreach-manual +5
@@ -53,7 +71,7 @@ let
     stuck
     EOF
     )
-    pick=$(printf '%s\n' "$choices" | ${pkgs.rofi}/bin/rofi -dmenu -i -p "telem mark" || true)
+    pick=$(printf '%s\n' "$choices" | ${pkgs.rofi}/bin/rofi -dmenu -i -p "telem mark (add @9:30am to backdate)" || true)
     pick=$(printf '%s' "$pick" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
     [ -z "$pick" ] && exit 0
 
@@ -68,13 +86,27 @@ let
       note=$(printf "" | ${pkgs.rofi}/bin/rofi -dmenu -p "Today's P0 deadline" || true)
       note=$(printf '%s' "$note" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
       [ -z "$note" ] && exit 0
+    elif [ "$tag" = "meds" ] && [ -z "$note" ]; then
+      note=$(printf "" | ${pkgs.rofi}/bin/rofi -dmenu -p "Drug + dose (e.g. adderall-ir 10mg @9:30am)" || true)
+      note=$(printf '%s' "$note" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+      [ -z "$note" ] && exit 0
+    elif [ "$tag" = "sleep" ] && [ -z "$note" ]; then
+      note=$(printf "" | ${pkgs.rofi}/bin/rofi -dmenu -p "Sleep hours (e.g. 7.5h)" || true)
+      note=$(printf '%s' "$note" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+      [ -z "$note" ] && exit 0
     fi
 
-    if [ -n "$note" ]; then
-      out=$(${telemPkg}/bin/telem mark "$tag" "$note")
-    else
-      out=$(${telemPkg}/bin/telem mark "$tag")
+    # Optional inline backdate: "... @9:30am" or "... @13:40"
+    at_arg=""
+    if [[ "$note" =~ ^(.*)[[:space:]]+@([0-9][^[:space:]]*)$ ]]; then
+      note=$(printf '%s' "''${BASH_REMATCH[1]}" | sed 's/[[:space:]]*$//')
+      at_arg="''${BASH_REMATCH[2]}"
     fi
+
+    cmd=(${telemPkg}/bin/telem mark "$tag")
+    [ -n "$note" ] && cmd+=("$note")
+    [ -n "$at_arg" ] && cmd+=(--at "$at_arg")
+    out=$("''${cmd[@]}")
     ${pkgs.libnotify}/bin/notify-send -a "telem" "Telemetry Marker" "$out"
   '';
 

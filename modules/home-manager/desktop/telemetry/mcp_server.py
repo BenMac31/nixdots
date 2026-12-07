@@ -212,13 +212,32 @@ TOOLS = [
     },
     {
         "name": "telemetry_mark",
-        "description": "Log a lightweight timestamped personal marker (e.g. tag='meds', 'wake', 'p0', 'outreach-manual', 'stuck', 'walk') with optional note, or list today's markers.",
+        "description": "Log a lightweight timestamped personal marker (e.g. tag='meds', 'wake', 'sleep', 'caffeine', 'meal', 'side-effect', 'p0', 'outreach-manual') with optional note and optional backdated PT timestamp, or list markers.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "tag": {"type": "string", "description": "Short tag (e.g. meds, wake, p0, outreach-manual, stuck, walk)."},
-                "note": {"type": "string", "description": "Optional short note (e.g. '20mg', 'Demo Day merch', '+3 YC messages')."},
-                "list": {"type": "boolean", "description": "List today's markers instead of logging a new one."},
+                "tag": {"type": "string", "description": "Short tag (e.g. meds, wake, sleep, caffeine, meal, side-effect, p0, outreach-manual)."},
+                "note": {"type": "string", "description": "Optional short note (e.g. 'adderall-ir 10mg', 'espresso', 'protein', '7.5h', 'calm')."},
+                "at": {"type": "string", "description": "Optional backdate time in PT (e.g. '9:30am', '13:40', '20m ago', '2026-12-05 14:00')."},
+                "list": {"type": "boolean", "description": "List markers instead of logging a new one."},
+                "days": {"type": "integer", "description": "Days to include when list=true."},
+            },
+        },
+    },
+    {
+        "name": "telemetry_meds",
+        "description": (
+            "Dose-aligned Gaussian pharmacokinetic analysis, within-app confound control, circular-shift permutation "
+            "signal-vs-noise testing, focus-guard attempted-switch folding, and multi-week longitudinal tolerance tracking."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **WINDOW_PROPS,
+                "drug": {"type": "string", "description": "Optional drug substring filter (e.g. adderall-ir, vyvanse)."},
+                "sigma": {"type": "number", "description": "Gaussian smoothing bandwidth in minutes (default 15)."},
+                "html_path": {"type": "string", "description": "Optional output path for a printable clinical HTML report."},
+                "format": {"type": "string", "enum": ["markdown", "json"], "description": "Output format (default json)."},
             },
         },
     },
@@ -348,12 +367,27 @@ def call_tool(name: str, args: dict) -> dict:
     elif name == "telemetry_mark":
         if args.get("list"):
             cmd = ["mark", "--list", "--json"]
+            if args.get("days") is not None:
+                cmd += ["--days", str(int(args["days"]))]
         else:
             if not args.get("tag"):
                 return {"isError": True, "content": [{"type": "text", "text": "telemetry_mark requires tag unless list=true"}]}
             cmd = ["mark", "--json", str(args["tag"])]
             if args.get("note"):
                 cmd.append(str(args["note"]))
+            if args.get("at"):
+                cmd += ["--at", str(args["at"])]
+    elif name == "telemetry_meds":
+        cmd = ["meds"]
+        _append_window_args(cmd, args)
+        if args.get("drug"):
+            cmd += ["--drug", str(args["drug"])]
+        if args.get("sigma") is not None:
+            cmd += ["--sigma", str(float(args["sigma"]))]
+        if args.get("html_path"):
+            cmd += ["--html", str(args["html_path"])]
+        if args.get("format", "json") == "json":
+            cmd.append("--json")
     elif name == "telemetry_sql":
         limit = min(500, max(1, int(args.get("limit") or 100)))
         cmd = ["sql", str(args["query"]), "--db", str(args.get("db") or "t3"), "--limit", str(limit)]

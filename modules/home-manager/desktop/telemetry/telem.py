@@ -323,7 +323,7 @@ class AWReader:
         except Exception:
             return []
 
-    def add_marker(self, tag: str, note: str = "") -> dict:
+    def add_marker(self, tag: str, note: str = "", at: datetime | None = None) -> dict:
         hostname = socket.gethostname()
         bucket_id = f"aw-watcher-markers_{hostname}"
         try:
@@ -334,14 +334,14 @@ class AWReader:
         except urllib.error.HTTPError as exc:
             if exc.code not in (304, 409):
                 raise
-        now = datetime.now(timezone.utc)
+        ts_utc = at.astimezone(timezone.utc) if at is not None else datetime.now(timezone.utc)
         ev = {
-            "timestamp": now.isoformat().replace("+00:00", "Z"),
+            "timestamp": ts_utc.isoformat().replace("+00:00", "Z"),
             "duration": 0,
             "data": {"tag": tag.strip(), "note": note.strip()},
         }
         self._post(f"/buckets/{urllib.parse.quote(bucket_id, safe='')}/events", [ev])
-        return {"bucket": bucket_id, "timestamp": fmt_local_dt(now), "tag": tag.strip(), "note": note.strip()}
+        return {"bucket": bucket_id, "timestamp": fmt_local_dt(ts_utc), "tag": tag.strip(), "note": note.strip()}
 
 
 def _ev_interval(ev: dict, start_ts: float, end_ts: float) -> tuple[float, float] | None:
@@ -4166,9 +4166,15 @@ MARK_PRESETS = {
 
 
 def cmd_mark(args) -> int:
+    import meds_pk
+
     aw = AWReader(args.host, args.port)
     if args.list:
-        start, end, label = resolve_window(today=True)
+        days = getattr(args, "days", None)
+        if days:
+            start, end, label = resolve_window(days=days)
+        else:
+            start, end, label = resolve_window(today=True)
         buckets = aw.buckets()
         marker_ids = _find_buckets(buckets, ("aw-watcher-markers",))
         markers = []
@@ -4188,13 +4194,13 @@ def cmd_mark(args) -> int:
         else:
             print(f"## Markers ({label})")
             if not markers:
-                print("- None logged today.")
+                print("- None logged in window.")
             for m in markers:
                 note = f": {m['note']}" if m["note"] else ""
                 print(f"- {m['timestamp']} `{m['tag']}`{note}")
         return 0
     if not args.tag:
-        print("usage: telem mark <tag> [note]  (or telem mark --list)", file=sys.stderr)
+        print("usage: telem mark <tag> [note] [--at '9:30am']  (or telem mark --list)", file=sys.stderr)
         return 2
     raw_tag = args.tag.strip().lower()
     note = " ".join(args.note).strip()
@@ -4203,11 +4209,57 @@ def cmd_mark(args) -> int:
         note = f"{default_note} {note}".strip() if note else default_note
     else:
         tag = raw_tag
-    res = aw.add_marker(tag, note)
+    at_dt = None
+    if getattr(args, "at", None):
+        try:
+            at_dt = meds_pk.parse_at_timestamp(args.at)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+    res = aw.add_marker(tag, note, at=at_dt)
     if args.json:
         print(json.dumps(res, indent=2))
     else:
         print(f"Logged marker `{res['tag']}` at {res['timestamp']}" + (f": {res['note']}" if res["note"] else ""))
+    return 0
+
+
+def cmd_meds(args) -> int:
+    import meds_pk
+
+    if not any([args.today, args.yesterday, args.days, args.hours, args.since, args.until]):
+        args.days = 14
+    start, end, label = resolve_window(
+        today=args.today,
+        yesterday=args.yesterday,
+        days=args.days,
+        hours=args.hours,
+        since=args.since,
+        until=args.until,
+        day_start_hour=0 if args.midnight else args.day_start_hour,
+    )
+    aw_db = Path(os.environ.get("TELEM_AW_DB", str(Path.home() / ".local/share/activitywatch/aw-server-rust/sqlite.db")))
+    mins, doses, day_ctx = meds_pk.load_telemetry_window(aw_db, start, end)
+    rep = meds_pk.compute_meds_report(
+        mins,
+        doses,
+        day_ctx,
+        drug_filter=args.drug,
+        sigma_minutes=args.sigma,
+        n_perm=args.permutations,
+    )
+    rep["window"] = label
+    if args.html:
+        out_path = Path(args.html)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(meds_pk.render_meds_html(rep), encoding="utf-8")
+        rep["html_path"] = str(out_path)
+    if args.json:
+        print(json.dumps(rep, indent=2))
+    else:
+        print(meds_pk.render_meds_markdown(rep))
+        if args.html:
+            print(f"\nHTML report written to: {args.html}")
     return 0
 
 
@@ -4453,12 +4505,22 @@ def build_parser() -> argparse.ArgumentParser:
     s_pk.add_argument("--min-gap-minutes", type=float, default=15.0)
     s_pk.set_defaults(func=cmd_packet)
 
-    s_mk = sub.add_parser("mark", help="Log a quick personal marker (meds 20mg, wake, p0 <text>, outreach-manual +N, walk, stuck)")
+    s_mk = sub.add_parser("mark", help="Log a quick personal marker (meds, wake, sleep, caffeine, meal, side-effect, p0)")
     s_mk.add_argument("tag", nargs="?", default=None)
     s_mk.add_argument("note", nargs="*")
-    s_mk.add_argument("--list", action="store_true", help="List today's logged markers")
+    s_mk.add_argument("--at", default=None, help="Backdate marker time in PT (e.g. '9:30am', '13:40', '20m ago', 'YYYY-MM-DD HH:MM')")
+    s_mk.add_argument("--list", action="store_true", help="List logged markers")
+    s_mk.add_argument("--days", type=int, default=None, help="Days to include with --list")
     s_mk.add_argument("--json", action="store_true")
     s_mk.set_defaults(func=cmd_mark)
+
+    s_md = sub.add_parser("meds", help="Dose-aligned Gaussian PK curves, noise/confound validation, and longitudinal tolerance report")
+    add_window_flags(s_md)
+    s_md.add_argument("--drug", default=None, help="Filter to a single drug/formulation substring (e.g. adderall-ir, vyvanse)")
+    s_md.add_argument("--sigma", type=float, default=15.0, help="Gaussian kernel bandwidth in minutes (default 15)")
+    s_md.add_argument("--permutations", type=int, default=1500, help="Circular-shift permutations for p-values (default 1500)")
+    s_md.add_argument("--html", default=None, help="Write printable clinical HTML report to this path")
+    s_md.set_defaults(func=cmd_meds)
 
     s_sql = sub.add_parser("sql", help="Run a read-only SQLite query against T3 Code, ActivityWatch, or triage DB")
     s_sql.add_argument("query")
