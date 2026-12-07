@@ -326,6 +326,7 @@ in
               disable_splash_rendering = true;
               background_color = rgb base00;
               font_family = "EB Garamond";
+              focus_on_activate = false;
               enable_swallow = false;
               swallow_regex = "^(Alacritty|kitty|footclient|foot)$";
             };
@@ -388,7 +389,9 @@ in
               (float "xdg-desktop-portal")
               (float "xdg-desktop-portal-gnome")
               (float "com.github.Aylur.ags")
-              (onWorkspace 5 { title = "^(Signal)$"; })
+              (onWorkspace 5 { class = "^(signal|Signal)$"; })
+              (onWorkspace 5 { class = "^(proton-mail|Proton Mail)$"; })
+              (onWorkspace 5 { class = "^(com\\.slack\\.Slack|Slack)$"; })
               (onWorkspace 8 { class = "^(steam(.*))$"; })
               (onWorkspace 8 { class = "^(org.prismlauncher.PrismLauncher)$"; })
               { match.title = "(Bitwarden)"; float = true; }
@@ -436,6 +439,10 @@ in
               (bind (key "M") (exec "toggle-monocle"))
             ]
             ++ lib.optional (config.telemetry.enable or false) (bind (key "SHIFT + M") (exec "telem-mark-menu"))
+            ++ lib.optionals (config.focusGuard.enable or false) [
+              (bind (key "SHIFT + F") (exec "focus-lock-menu"))
+              (bind (key "CTRL + F") (exec "focus-lock pin 25"))
+            ]
             ++ [
               (bind (key "I") (lua ''hl.dsp.layout("addmaster")''))
               (bind (key "D") (lua ''hl.dsp.layout("removemaster")''))

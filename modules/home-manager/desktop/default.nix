@@ -16,10 +16,12 @@
     ./media.nix
     ./record-mode.nix
     ./health-alerts.nix
+    ./focus-guard
     ./telemetry
   ];
   config = lib.mkIf config.desktop.enable {
     healthAlerts.enable = lib.mkDefault true;
+    focusGuard.enable = lib.mkDefault true;
     telemetry.enable = lib.mkDefault true;
     comms.enable = lib.mkDefault true;
     office.enable = lib.mkDefault true;
