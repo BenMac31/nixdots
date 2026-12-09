@@ -204,6 +204,11 @@ def main() -> int:
                 try:
                     ready, _, _ = select.select(list(fd_map.keys()), [], [], min(0.5, remaining))
                 except (OSError, ValueError):
+                    for dev in devices.values():
+                        try:
+                            dev.close()
+                        except Exception:
+                            pass
                     devices = open_devices({})
                     ready = []
                 for fd in ready:
