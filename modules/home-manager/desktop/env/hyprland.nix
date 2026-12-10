@@ -422,7 +422,7 @@ in
               (bind (key "SHIFT + D") (shell "desktop desktops"))
               (bind (key "SHIFT + U") (shell "desktop accounts"))
               (bind (key "Y") (shell "desktop artifacts"))
-              (bind (key "T") (shell "desktop pomodoro"))
+              (bind (key "T") (shell "desktop todos"))
               (bind (key "SHIFT + P") (shell "plates pick"))
             ]
             ++ lib.mapAttrsToList (k: direction: bind (key k) (dsp "focus" { inherit direction; })) directions
@@ -430,7 +430,7 @@ in
             ++ [
               (bind (key "S") (lua ''hl.dsp.workspace.toggle_special("magic")''))
               (bind (key "SHIFT + S") (dsp "window.move" { workspace = "special:magic"; }))
-              (bind (key "SHIFT + T") (exec "todo"))
+              (bind (key "SHIFT + T") (if graphideShell then shell "desktop pomodoro" else exec "todo"))
               (bind (key "mouse_down") (dsp "focus" { workspace = "e+1"; }))
               (bind (key "mouse_up") (dsp "focus" { workspace = "e-1"; }))
               (bind "Print" (exec "sshot"))

@@ -1,0 +1,87 @@
+--- a/Desktop.qml	1969-12-31 16:00:01.000000000 -0800
++++ b/Desktop.qml	2026-12-10 14:06:02.159174713 -0800
+@@ -170,7 +170,7 @@
+     }
+     function toggleLauncher(mode) { setLauncherMode(launcherMode === mode ? "" : mode); }
+     function cycleLauncherTab() {
+-        const tabs = ["apps", "vault", "desktops", "artifacts", "plates", "accounts"].concat(["pomodoro"]);
++        const tabs = ["apps", "vault", "desktops", "artifacts", "plates", "accounts"].concat(["todos", "pomodoro"]);
+         setLauncherMode(tabs[(tabs.indexOf(launcherMode) + 1) % tabs.length]);
+     }
+     function mutation(path, body, method) {
+@@ -217,6 +217,7 @@
+         function commits(): void { desktop.toggleLauncher("commits"); }
+         function points(): void { desktop.toggleLauncher("points"); }
+         function pomodoro(): void { desktop.toggleLauncher("pomodoro"); }
++        function todos(): void { desktop.toggleLauncher("todos"); }
+         function dmenu(input: string, resultPath: string): void { desktop.dmenu(input, resultPath); }
+     }
+     // The same surfaces as Hyprland global shortcuts (`bind = SUPER, R, global,
+--- a/Launcher.qml	1969-12-31 16:00:01.000000000 -0800
++++ b/Launcher.qml	2026-12-10 14:06:02.161573964 -0800
+@@ -48,7 +48,9 @@
+     readonly property bool artifactsMode: Desktop.launcherMode === "artifacts"
+     readonly property bool platesMode: Desktop.launcherMode === "plates"
+     readonly property bool pomodoroMode: Desktop.launcherMode === "pomodoro"
++    readonly property bool todosMode: Desktop.launcherMode === "todos"
+     function openPomodoro() { pomodoroPanel.takeFocus(); }
++    function openTodos() { todoPanel.takeFocus(); }
+     // The view the arrow keys move through in two dimensions, if any.
+     readonly property var gridView: desktopsMode ? desktopGrid : artifactsMode ? spacesGrid : platesMode ? plateGrid : null
+     // A plate's place in the series as its Cantor fraction; a plate numbered
+@@ -254,6 +256,7 @@
+     }
+     onVisibleChanged: {
+         if (visible && pomodoroMode) openPomodoro();
++        else if (visible && todosMode) openTodos();
+         else if (visible && !workMode) search.forceActiveFocus();
+     }
+     Connections {
+@@ -269,6 +272,7 @@
+                 launcher.entries = []; search.text = ""; launcher.message = "";
+                 launcher.setupDesktop = ({id: ""}); launcher.setupMessage = "";
+             } else if (launcher.pomodoroMode) Qt.callLater(launcher.openPomodoro);
++            else if (launcher.todosMode) Qt.callLater(launcher.openTodos);
+             else if (!launcher.accountsMode && !launcher.growthMode && !launcher.workMode) Qt.callLater(launcher.refresh);
+         }
+     }
+@@ -522,7 +526,7 @@
+         ColumnLayout {
+             anchors { fill: parent; margins: 16 }
+             spacing: 12
+-            visible: !launcher.accountsMode && !launcher.growthMode && !launcher.workMode && !launcher.setupMode && !launcher.pomodoroMode
++            visible: !launcher.accountsMode && !launcher.growthMode && !launcher.workMode && !launcher.setupMode && !launcher.pomodoroMode && !launcher.todosMode
+             Masthead { title: launcher.dmenuMode ? "Choose" : "" }
+             Well {
+                 id: search
+@@ -1083,6 +1087,11 @@
+             anchors.fill: parent
+             visible: launcher.pomodoroMode
+         }
++        TodoPanel {
++            id: todoPanel
++            anchors.fill: parent
++            visible: launcher.todosMode
++        }
+         ColumnLayout {
+             anchors { fill: parent; margins: 16 }
+             spacing: 12
+--- a/Masthead.qml	1969-12-31 16:00:01.000000000 -0800
++++ b/Masthead.qml	2026-12-10 14:06:02.161930831 -0800
+@@ -18,7 +18,7 @@
+         {mode: "artifacts", name: "Spaces"},
+         {mode: "plates", name: "Plates"},
+         {mode: "accounts", name: "Accounts"}
+-    ].concat([{mode: "pomodoro", name: "Pomodoro"}])
++    ].concat([{mode: "todos", name: "Todos"}, {mode: "pomodoro", name: "Pomodoro"}])
+     readonly property var work: [{mode: "growth", name: "Growth"}]
+         .concat(Desktop.pointsUrl !== "" ? [{mode: "points", name: "Points"}] : [])
+         .concat(Desktop.commitsRepo !== "" ? [{mode: "commits", name: "Commits"}] : [])
+--- a/qmldir	1969-12-31 16:00:01.000000000 -0800
++++ b/qmldir	2026-12-10 14:06:02.162006021 -0800
+@@ -58,3 +58,5 @@
+ singleton TodoTheme 1.0 TodoTheme.qml
+ singleton PomodoroState 1.0 PomodoroState.qml
+ PomodoroPanel 1.0 PomodoroPanel.qml
++singleton TodoHubState 1.0 TodoHubState.qml
++TodoPanel 1.0 TodoPanel.qml

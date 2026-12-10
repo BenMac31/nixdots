@@ -48,10 +48,12 @@ in
         patch -d $out -p1 < ${./quickshell-spaces-grid.patch}
         patch -d $out -p1 < ${./quickshell-pomodoro.patch}
         patch -d $out -p1 < ${./quickshell-sidebar-slot.patch}
+        patch -d $out -p1 < ${./quickshell-todos.patch}
         cp ${./pomodoro/PomodoroState.qml} $out/PomodoroState.qml
         cp ${./pomodoro/PomodoroPanel.qml} $out/PomodoroPanel.qml
-        cp ${./pomodoro/PomodoroOverlay.qml} $out/PomodoroOverlay.qml
         cp ${./pomodoro/pomodoro.py} $out/pomodoro.py
+        cp ${./todos/TodoHubState.qml} $out/TodoHubState.qml
+        cp ${./todos/TodoPanel.qml} $out/TodoPanel.qml
         cp ${./spacesheep-mark.svg} $out/spacesheep-mark.svg
       '');
     # Bridge must keep running after `connect.py proton` pairs it, or IMAP sync
