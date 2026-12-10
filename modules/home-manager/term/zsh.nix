@@ -1,5 +1,88 @@
 { pkgs, config, inputs, lib, osConfig, flakeAttr, ... }:
 
+let
+  # Build as the user so private flake inputs use the user's SSH keys, then
+  # activate via pkexec on desktop sessions so the polkit overlay prompts
+  # visibly instead of a silent terminal sudo timing out after long builds.
+  nixosRebuildPopup = pkgs.writeShellScript "nixos-rebuild-popup" ''
+    set -euo pipefail
+
+    action="$1"
+    shift
+
+    st="$(date +%s)"
+
+    if [[ -z "''${WAYLAND_DISPLAY:-}''${DISPLAY:-}" ]]; then
+      extra=()
+      if [[ "$action" == "test" ]]; then
+        extra=(--no-reexec)
+      fi
+      exec nixos-rebuild "$action" --sudo "''${extra[@]}" --flake "$HOME/nixos/#${flakeAttr}" --impure --cores 6 "$@"
+    fi
+
+    build_args=()
+    activate_args=()
+    rollback=0
+    store_path=""
+
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --rollback)
+          rollback=1
+          activate_args+=("$1")
+          shift
+          ;;
+        --store-path)
+          store_path="''${2:?missing value for $1}"
+          shift 2
+          ;;
+        --store-path=*)
+          store_path="''${1#*=}"
+          shift
+          ;;
+        --install-bootloader|--install-grub|--diff)
+          activate_args+=("$1")
+          shift
+          ;;
+        -c|--specialisation|-p|--profile-name)
+          activate_args+=("$1" "''${2:?missing value for $1}")
+          shift 2
+          ;;
+        --specialisation=*|--profile-name=*)
+          activate_args+=("$1")
+          shift
+          ;;
+        -v|--verbose|--debug)
+          build_args+=("$1")
+          activate_args+=("$1")
+          shift
+          ;;
+        *)
+          build_args+=("$1")
+          shift
+          ;;
+      esac
+    done
+
+    if [[ "$rollback" -eq 1 ]]; then
+      ${pkgs.libnotify}/bin/notify-send "NixOS $action" "Authorize rollback" || true
+      pkexec /run/current-system/sw/bin/nixos-rebuild "$action" "''${activate_args[@]}"
+    else
+      if [[ -z "$store_path" ]]; then
+        store_path="$(nixos-rebuild build --no-link --flake "$HOME/nixos/#${flakeAttr}" --impure --cores 6 "''${build_args[@]}" | tail -n 1)"
+        printf '%s\n' "$store_path" >&2
+      fi
+      if [[ -z "$store_path" || ! -e "$store_path/bin/switch-to-configuration" ]]; then
+        echo "nix''${action}: unexpected build output: $store_path" >&2
+        exit 1
+      fi
+      ${pkgs.libnotify}/bin/notify-send "NixOS $action" "Build finished; authorize to activate" || true
+      pkexec /run/current-system/sw/bin/nixos-rebuild "$action" --store-path "$store_path" "''${activate_args[@]}"
+    fi
+
+    ${pkgs.libnotify}/bin/notify-send 'updated' "Took: $(($(date +%s) - st))s" || true
+  '';
+in
 {
   # To escape bashisms use ''${}
   home.packages = with pkgs; [
@@ -22,9 +105,9 @@
     # only activation runs as root.
     shellAliases = lib.mkMerge [
       (lib.mkIf config.desktop.enable {
-        nixswitch = "st=\"$(date +%s)\"; nixos-rebuild switch --sudo --flake $HOME/nixos/#${flakeAttr} --impure --cores 6 && notify-send 'updated' \"Took: $(($(date +%s)-$st))s\"";
+        nixswitch = "${nixosRebuildPopup} switch";
         homeswitch = "st=\"$(date +%s)\"; home-manager switch --flake $HOME/nixos/#${flakeAttr} --impure --cores 6 && notify-send 'updated' \"Took: $(($(date +%s)-$st))s\"";
-        nixtest = "st=\"$(date +%s)\"; nixos-rebuild test --sudo --fast --flake $HOME/nixos/#${flakeAttr} --impure --cores 6 && notify-send 'updated' \"Took: $(($(date +%s)-$st))s\"";
+        nixtest = "${nixosRebuildPopup} test";
       })
       (lib.mkIf (!config.desktop.enable) {
         nixswitch = "nixos-rebuild switch --sudo --flake $HOME/nixos/#${flakeAttr} --impure --cores 6";
