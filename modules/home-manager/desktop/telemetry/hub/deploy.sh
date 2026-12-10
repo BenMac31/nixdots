@@ -39,6 +39,7 @@ ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" '
   sudo systemctl enable --now telem-hub.service
   sudo systemctl restart telem-hub.service
   sudo tailscale serve --bg --https=8785 http://127.0.0.1:8785
+  sudo tailscale funnel --bg --https=8443 http://127.0.0.1:8786 || true
 '
 
 echo "[deploy] syncing runtime token to ${LOCAL_TOKEN_FILE}..."

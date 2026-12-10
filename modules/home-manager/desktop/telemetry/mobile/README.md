@@ -17,7 +17,7 @@ The signed release APK is published to your existing private F-Droid repository 
 ## Setup per profile
 
 1. **Personal profile:**
-   - Hub URL is pre-filled (`https://ben-comms-hub.prairiedog-galaxy.ts.net:8785`).
+   - Set Hub URL to the public write-only Funnel endpoint (`https://ben-comms-hub.prairiedog-galaxy.ts.net:8443`) so Personal syncs over Mullvad VPN without Personal Tailscale.
    - Paste Bearer Token from `~/.config/telemetry/hub-token`.
    - Profile badge shows `PERSONAL PROFILE`.
    - Keep both **App Usage** and **GPS, Wi-Fi Venue & Commute** ON.
