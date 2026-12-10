@@ -14,7 +14,7 @@ Thread classification uses:
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -157,6 +157,18 @@ def open_gate_db(db_path: Path = triage.DEFAULT_TRIAGE_DB) -> sqlite3.Connection
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS kpi_gate_pauses (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            mode TEXT NOT NULL DEFAULT 'timed',
+            label TEXT NOT NULL DEFAULT '',
+            reason TEXT NOT NULL DEFAULT '',
+            unlocked_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
     conn.commit()
     return conn
 
@@ -204,48 +216,405 @@ def fetch_checkin_today(base_url: str = DEFAULT_CHECKIN_URL, timeout: float = 5.
         return None
 
 
-def get_manual_unlock(date_str: str | None = None, db_path: Path = triage.DEFAULT_TRIAGE_DB) -> dict | None:
-    day = date_str or _today_pt()
+_DURATION_TOKEN_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(w|wk|wks|week|weeks|d|day|days|h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)(?![a-zA-Z])",
+    re.IGNORECASE,
+)
+_CLOCK_TIME_RE = re.compile(r"^(?:until\s+|@)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$", re.IGNORECASE)
+
+_UNIT_SECONDS = {
+    "s": 1, "sec": 1, "secs": 1, "second": 1, "seconds": 1,
+    "m": 60, "min": 60, "mins": 60, "minute": 60, "minutes": 60,
+    "h": 3600, "hr": 3600, "hrs": 3600, "hour": 3600, "hours": 3600,
+    "d": 86400, "day": 86400, "days": 86400,
+    "w": 604800, "wk": 604800, "wks": 604800, "week": 604800, "weeks": 604800,
+}
+
+_FRIENDLY_DURATION_ALIASES = {
+    "hour": "1h",
+    "an hour": "1h",
+    "day": "1d",
+    "a day": "1d",
+    "week": "1w",
+    "a week": "1w",
+}
+
+
+def _parse_utc_iso(ts: str) -> datetime | None:
+    s = str(ts or "").strip()
+    if not s:
+        return None
+    try:
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def format_duration_label(total_seconds: int) -> str:
+    sec = max(1, int(total_seconds))
+    if sec % 604800 == 0:
+        w = sec // 604800
+        return f"{w}w"
+    if sec % 86400 == 0:
+        d = sec // 86400
+        return f"{d}d"
+    days, rem = divmod(sec, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins = rem // 60
+    parts = []
+    if days:
+        parts.append(f"{days}d")
+    if hours:
+        parts.append(f"{hours}h")
+    if mins and not days:
+        parts.append(f"{mins}m")
+    if not parts:
+        return f"{sec}s"
+    return " ".join(parts)
+
+
+def format_remaining(remaining_seconds: int | None) -> str:
+    if remaining_seconds is None:
+        return "manual"
+    sec = max(0, int(remaining_seconds))
+    if sec < 60:
+        return "<1m"
+    mins_total = (sec + 59) // 60
+    if mins_total < 60:
+        return f"{mins_total}m"
+    hours_total, mins = divmod(mins_total, 60)
+    if hours_total < 24:
+        return f"{hours_total}h {mins}m" if mins else f"{hours_total}h"
+    days, hours = divmod(hours_total, 24)
+    return f"{days}d {hours}h" if hours else f"{days}d"
+
+
+def format_pt_time(dt_utc: datetime, now_utc: datetime | None = None) -> str:
+    now_ref = (now_utc or datetime.now(timezone.utc)).astimezone(PT_TZ)
+    dt_pt = dt_utc.astimezone(PT_TZ)
+    hour12 = dt_pt.hour % 12 or 12
+    ampm = "AM" if dt_pt.hour < 12 else "PM"
+    clock = f"{hour12}:{dt_pt.minute:02d} {ampm} PT"
+    day_diff = (dt_pt.date() - now_ref.date()).days
+    if day_diff == 0:
+        return clock
+    if day_diff == 1:
+        if dt_pt.hour == 0 and dt_pt.minute == 0:
+            return "Midnight PT"
+        return f"Tomorrow {clock}"
+    return f"{dt_pt.strftime('%a %b')} {dt_pt.day}, {clock}"
+
+
+def parse_override_duration(
+    duration: str | None = None,
+    *,
+    minutes: float | None = None,
+    seconds: float | None = None,
+    now_utc: datetime | None = None,
+) -> dict:
+    """Parse a timed override duration into mode, label, and expires_at (UTC datetime or None)."""
+    now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    now_pt = now.astimezone(PT_TZ)
+
+    if seconds is not None or minutes is not None:
+        raw_sec = float(seconds) if seconds is not None else float(minutes) * 60.0
+        total_sec = int(round(raw_sec))
+        if total_sec <= 0 or total_sec > 365 * 86400:
+            raise ValueError("Override duration must be between 1 second and 365 days.")
+        exp = now + timedelta(seconds=total_sec)
+        return {
+            "mode": "timed",
+            "label": format_duration_label(total_sec),
+            "expires_dt": exp,
+        }
+
+    spec_raw = str(duration if duration is not None else "today").strip()
+    spec = re.sub(r"\s+", " ", spec_raw.lower())
+    if not spec:
+        spec = "today"
+    spec = _FRIENDLY_DURATION_ALIASES.get(spec, spec)
+
+    if spec in ("forever", "indefinite", "permanent", "off", "manual", "until-lock", "until_lock", "until-reenabled", "until re-enabled", "none"):
+        return {
+            "mode": "indefinite",
+            "label": "until re-enabled",
+            "expires_dt": None,
+        }
+
+    if spec in ("today", "eod", "rest-of-day", "rest_of_day", "rest of day", "rest of today", "tonight", "until tomorrow", "until-tomorrow"):
+        next_day_pt = (now_pt + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        return {
+            "mode": "today",
+            "label": "rest of today",
+            "expires_dt": next_day_pt.astimezone(timezone.utc),
+        }
+
+    if spec in ("this-week", "this_week", "eow", "rest-of-week", "rest_of_week", "rest of week"):
+        days_ahead = 7 - now_pt.weekday()
+        next_mon_pt = (now_pt + timedelta(days=days_ahead)).replace(hour=0, minute=0, second=0, microsecond=0)
+        return {
+            "mode": "timed",
+            "label": "rest of week",
+            "expires_dt": next_mon_pt.astimezone(timezone.utc),
+        }
+
+    # Compound/simple duration tokens, e.g. "30m", "1h", "1h30m", "2d", "1.5h", "2 hours".
+    stripped = re.sub(r"^(?:for\s+)", "", spec)
+    matches = list(_DURATION_TOKEN_RE.finditer(stripped))
+    if matches:
+        # Ensure the whole string consists only of duration tokens and whitespace/commas/and.
+        rem = _DURATION_TOKEN_RE.sub("", stripped)
+        rem = re.sub(r"[\s,+]|and", "", rem)
+        if not rem:
+            total = 0.0
+            for m in matches:
+                val = float(m.group(1))
+                unit = m.group(2).lower()
+                total += val * _UNIT_SECONDS[unit]
+            total_sec = int(round(total))
+            if total_sec <= 0 or total_sec > 365 * 86400:
+                raise ValueError("Override duration must be between 1 second and 365 days.")
+            exp = now + timedelta(seconds=total_sec)
+            return {
+                "mode": "timed",
+                "label": format_duration_label(total_sec),
+                "expires_dt": exp,
+            }
+
+    # PT wall-clock time, e.g. "until 5pm", "until 17:30", "6:30pm".
+    cm = _CLOCK_TIME_RE.match(spec)
+    if cm and (cm.group(2) is not None or cm.group(3) is not None):
+        hh = int(cm.group(1))
+        mm = int(cm.group(2) or 0)
+        ampm = (cm.group(3) or "").lower()
+        if mm > 59:
+            raise ValueError(f"Invalid clock time: {duration!r}")
+        if ampm:
+            if hh < 1 or hh > 12:
+                raise ValueError(f"Invalid 12-hour clock time: {duration!r}")
+            if ampm == "pm" and hh != 12:
+                hh += 12
+            elif ampm == "am" and hh == 12:
+                hh = 0
+        elif hh > 23:
+            raise ValueError(f"Invalid 24-hour clock time: {duration!r}")
+        target_pt = now_pt.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if target_pt <= now_pt:
+            target_pt += timedelta(days=1)
+        exp = target_pt.astimezone(timezone.utc)
+        return {
+            "mode": "timed",
+            "label": f"until {format_pt_time(exp, now)}",
+            "expires_dt": exp,
+        }
+
+    # Explicit ISO timestamp.
+    iso_dt = _parse_utc_iso(spec_raw)
+    if iso_dt is not None:
+        if iso_dt <= now:
+            raise ValueError("Override expiration timestamp must be in the future.")
+        return {
+            "mode": "timed",
+            "label": f"until {format_pt_time(iso_dt, now)}",
+            "expires_dt": iso_dt,
+        }
+
+    raise ValueError(
+        f"Unrecognized override duration: {duration!r}. "
+        "Examples: 30m, 1h, 2h, 4h, today, 1d, 3d, 1w, until 5pm, forever."
+    )
+
+
+def _format_unlock_record(
+    *,
+    mode: str,
+    label: str,
+    reason: str,
+    unlocked_at: str,
+    expires_dt: datetime | None,
+    now_utc: datetime,
+    date_str: str | None = None,
+) -> dict:
+    day = date_str or now_utc.astimezone(PT_TZ).strftime("%Y-%m-%d")
+    if expires_dt is None:
+        return {
+            "active": True,
+            "date": day,
+            "mode": mode or "indefinite",
+            "label": label or "until re-enabled",
+            "reason": reason,
+            "unlocked_at": unlocked_at,
+            "expires_at": None,
+            "expires_at_pt": None,
+            "remaining_seconds": None,
+            "remaining_label": "manual",
+        }
+    rem_sec = max(1, int((expires_dt - now_utc).total_seconds()))
+    exp_iso = expires_dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return {
+        "active": True,
+        "date": day,
+        "mode": mode or "timed",
+        "label": label or format_duration_label(rem_sec),
+        "reason": reason,
+        "unlocked_at": unlocked_at,
+        "expires_at": exp_iso,
+        "expires_at_pt": format_pt_time(expires_dt, now_utc),
+        "remaining_seconds": rem_sec,
+        "remaining_label": format_remaining(rem_sec),
+    }
+
+
+def get_manual_unlock(
+    date_str: str | None = None,
+    db_path: Path = triage.DEFAULT_TRIAGE_DB,
+    *,
+    now_utc: datetime | None = None,
+) -> dict | None:
+    now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    day = date_str or now.astimezone(PT_TZ).strftime("%Y-%m-%d")
     conn = open_gate_db(db_path)
     try:
+        pause = conn.execute(
+            "SELECT mode, label, reason, unlocked_at, expires_at FROM kpi_gate_pauses WHERE id = 1"
+        ).fetchone()
+        if pause is not None:
+            exp_raw = str(pause["expires_at"] or "").strip()
+            if not exp_raw:
+                return _format_unlock_record(
+                    mode=str(pause["mode"] or "indefinite"),
+                    label=str(pause["label"] or "until re-enabled"),
+                    reason=str(pause["reason"] or ""),
+                    unlocked_at=str(pause["unlocked_at"] or ""),
+                    expires_dt=None,
+                    now_utc=now,
+                    date_str=day,
+                )
+            exp_dt = _parse_utc_iso(exp_raw)
+            if exp_dt is not None and exp_dt > now:
+                return _format_unlock_record(
+                    mode=str(pause["mode"] or "timed"),
+                    label=str(pause["label"] or ""),
+                    reason=str(pause["reason"] or ""),
+                    unlocked_at=str(pause["unlocked_at"] or ""),
+                    expires_dt=exp_dt,
+                    now_utc=now,
+                    date_str=day,
+                )
+            # Expired pause: clean it up lazily.
+            conn.execute("DELETE FROM kpi_gate_pauses WHERE id = 1")
+            conn.commit()
+
+        # Legacy per-day unlock table fallback.
         row = conn.execute(
             "SELECT date, reason, unlocked_at FROM kpi_gate_unlocks WHERE date = ?",
             (day,),
         ).fetchone()
-        return dict(row) if row else None
+        if row is not None:
+            try:
+                y, m, d = (int(p) for p in str(row["date"]).split("-"))
+                exp_dt = (datetime(y, m, d, tzinfo=PT_TZ) + timedelta(days=1)).astimezone(timezone.utc)
+            except Exception:
+                exp_dt = (now.astimezone(PT_TZ) + timedelta(days=1)).replace(
+                    hour=0, minute=0, second=0, microsecond=0
+                ).astimezone(timezone.utc)
+            if exp_dt > now:
+                return _format_unlock_record(
+                    mode="today",
+                    label="rest of today",
+                    reason=str(row["reason"] or ""),
+                    unlocked_at=str(row["unlocked_at"] or ""),
+                    expires_dt=exp_dt,
+                    now_utc=now,
+                    date_str=str(row["date"]),
+                )
+        return None
     finally:
         conn.close()
 
 
-def set_manual_unlock(reason: str, date_str: str | None = None, db_path: Path = triage.DEFAULT_TRIAGE_DB) -> dict:
-    day = date_str or _today_pt()
-    now = _utc_iso()
-    clean_reason = (reason or "Manual unlock").strip()[:200]
+def set_manual_unlock(
+    reason: str = "",
+    date_str: str | None = None,
+    db_path: Path = triage.DEFAULT_TRIAGE_DB,
+    *,
+    duration: str | None = None,
+    minutes: float | None = None,
+    seconds: float | None = None,
+    now_utc: datetime | None = None,
+) -> dict:
+    now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    now_iso = now.isoformat().replace("+00:00", "Z")
+    day = date_str or now.astimezone(PT_TZ).strftime("%Y-%m-%d")
+
+    if duration is None and minutes is None and seconds is None and date_str is not None:
+        # Backwards-compatible explicit date unlock.
+        y, m, d = (int(p) for p in date_str.split("-"))
+        parsed = {
+            "mode": "today",
+            "label": f"date {date_str}",
+            "expires_dt": (datetime(y, m, d, tzinfo=PT_TZ) + timedelta(days=1)).astimezone(timezone.utc),
+        }
+    else:
+        parsed = parse_override_duration(
+            duration=duration,
+            minutes=minutes,
+            seconds=seconds,
+            now_utc=now,
+        )
+
+    exp_dt = parsed["expires_dt"]
+    exp_iso = exp_dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z") if exp_dt is not None else ""
+    label = parsed["label"]
+    mode = parsed["mode"]
+    clean_reason = (reason or f"Manual override ({label})").strip()[:200]
+
     conn = open_gate_db(db_path)
     try:
         conn.execute(
             """
-            INSERT INTO kpi_gate_unlocks (date, reason, unlocked_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT(date) DO UPDATE SET
+            INSERT INTO kpi_gate_pauses (id, mode, label, reason, unlocked_at, expires_at)
+            VALUES (1, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                mode = excluded.mode,
+                label = excluded.label,
                 reason = excluded.reason,
-                unlocked_at = excluded.unlocked_at
+                unlocked_at = excluded.unlocked_at,
+                expires_at = excluded.expires_at
             """,
-            (day, clean_reason, now),
+            (mode, label, clean_reason, now_iso, exp_iso),
         )
+        conn.execute("DELETE FROM kpi_gate_unlocks")
         conn.commit()
-        return {"date": day, "reason": clean_reason, "unlocked_at": now}
     finally:
         conn.close()
 
+    return _format_unlock_record(
+        mode=mode,
+        label=label,
+        reason=clean_reason,
+        unlocked_at=now_iso,
+        expires_dt=exp_dt,
+        now_utc=now,
+        date_str=day,
+    )
+
 
 def clear_manual_unlock(date_str: str | None = None, db_path: Path = triage.DEFAULT_TRIAGE_DB) -> bool:
-    day = date_str or _today_pt()
     conn = open_gate_db(db_path)
     try:
-        cur = conn.execute("DELETE FROM kpi_gate_unlocks WHERE date = ?", (day,))
+        cur1 = conn.execute("DELETE FROM kpi_gate_pauses WHERE id = 1")
+        if date_str is not None:
+            cur2 = conn.execute("DELETE FROM kpi_gate_unlocks WHERE date = ?", (date_str,))
+        else:
+            cur2 = conn.execute("DELETE FROM kpi_gate_unlocks")
         conn.commit()
-        return cur.rowcount > 0
+        return (cur1.rowcount + cur2.rowcount) > 0
     finally:
         conn.close()
 

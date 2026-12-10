@@ -222,6 +222,29 @@ def start_cors_forwarder(
                             results.append(kpi_gate.set_kpi_override(str(tid), verdict, note=note, db_path=kpi_service.triage_db))
                     self._send_json(200, {"ok": True, "results": results, "state": kpi_service.get_state()})
                     return True
+                if method == "POST" and path in ("/api/kpi-gate/unlock", "/api/kpi-gate/pause"):
+                    body = self._read_json()
+                    import kpi_gate
+                    duration = body.get("duration")
+                    if duration is None and body.get("until"):
+                        duration = str(body.get("until"))
+                    minutes = body.get("minutes")
+                    seconds = body.get("seconds")
+                    reason = str(body.get("reason") or body.get("note") or "")
+                    res = kpi_gate.set_manual_unlock(
+                        reason=reason,
+                        db_path=kpi_service.triage_db,
+                        duration=str(duration) if duration is not None else None,
+                        minutes=float(minutes) if minutes is not None else None,
+                        seconds=float(seconds) if seconds is not None else None,
+                    )
+                    self._send_json(200, {"ok": True, "unlock": res, "state": kpi_service.get_state()})
+                    return True
+                if method == "POST" and path in ("/api/kpi-gate/lock", "/api/kpi-gate/resume"):
+                    import kpi_gate
+                    cleared = kpi_gate.clear_manual_unlock(db_path=kpi_service.triage_db)
+                    self._send_json(200, {"ok": True, "cleared": cleared, "state": kpi_service.get_state()})
+                    return True
                 if method == "POST" and path == "/api/kpi-gate/refresh":
                     kpi = kpi_service.refresh_kpi()
                     self._send_json(200, {"ok": True, "kpi": kpi})

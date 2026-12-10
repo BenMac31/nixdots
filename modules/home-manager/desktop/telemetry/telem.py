@@ -4380,21 +4380,53 @@ def cmd_kpi(args: argparse.Namespace) -> int:
     import kpi_gate
 
     action = (args.action or "status").lower()
-    if action == "unlock":
-        reason = " ".join(args.rest or []).strip() or "Manual CLI unlock"
-        res = kpi_gate.set_manual_unlock(reason, db_path=DEFAULT_TRIAGE_DB)
+    if action in ("unlock", "pause", "off", "disable"):
+        rest = list(args.rest or [])
+        duration = getattr(args, "duration", None)
+        reason_tokens = rest
+        if duration is None and rest:
+            # Try longest leading prefix (3 -> 2 -> 1 tokens) as a duration spec.
+            for k in (3, 2, 1):
+                if len(rest) >= k:
+                    cand = " ".join(rest[:k])
+                    try:
+                        kpi_gate.parse_override_duration(cand)
+                        duration = cand
+                        reason_tokens = rest[k:]
+                        break
+                    except ValueError:
+                        pass
+        reason = " ".join(reason_tokens).strip()
+        try:
+            res = kpi_gate.set_manual_unlock(
+                reason=reason,
+                duration=duration,
+                db_path=DEFAULT_TRIAGE_DB,
+            )
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
         if args.json:
             print(json.dumps(res, indent=2))
         else:
-            print(f"KPI gate unlocked for {res['date']}: {res['reason']}")
+            if res.get("expires_at_pt"):
+                print(
+                    f"After KPI disabled ({res['label']}, until {res['expires_at_pt']}): {res['reason']}\n"
+                    f"Re-enable early with: telem kpi on"
+                )
+            else:
+                print(
+                    f"After KPI disabled ({res['label']}): {res['reason']}\n"
+                    f"Re-enable with: telem kpi on"
+                )
         return 0
 
-    if action == "lock":
+    if action in ("lock", "resume", "on", "enable"):
         removed = kpi_gate.clear_manual_unlock(db_path=DEFAULT_TRIAGE_DB)
         if args.json:
             print(json.dumps({"cleared": removed}))
         else:
-            print("Manual KPI unlock cleared for today." if removed else "No manual KPI unlock was active today.")
+            print("After KPI override cleared (gate re-enabled)." if removed else "No After KPI override was active.")
         return 0
 
     if action in ("allow", "fire", "defer", "clear"):
@@ -4483,7 +4515,13 @@ def cmd_kpi(args: argparse.Namespace) -> int:
     if kpi.get("free_for_week"):
         reasons.append("free_for_week")
     if kpi.get("manual_unlock"):
-        reasons.append(f"manual ({kpi['manual_unlock']['reason']})")
+        mu = kpi["manual_unlock"]
+        if mu.get("expires_at_pt"):
+            rem = mu.get("remaining_label") or ""
+            rem_part = f", {rem} left" if rem else ""
+            reasons.append(f"override: {mu.get('label') or 'timed'}{rem_part}, until {mu['expires_at_pt']}")
+        else:
+            reasons.append(f"override: {mu.get('label') or 'until re-enabled'}")
     suffix = f" ({', '.join(reasons)})" if reasons else ""
     print(f"KPI Gate [{kpi.get('date')}]: {status_label}{suffix}")
     for it in kpi.get("items") or []:
@@ -4762,9 +4800,15 @@ def build_parser() -> argparse.ArgumentParser:
     s_pl.add_argument("--json", action="store_true")
     s_pl.set_defaults(func=cmd_place)
 
-    s_kpi = sub.add_parser("kpi", help="Inspect or manage T3 Code KPI gate (status, allow, fire, defer, clear, unlock, lock, calibrate)")
-    s_kpi.add_argument("action", nargs="?", default="status", choices=["status", "allow", "fire", "defer", "clear", "unlock", "lock", "refresh", "calibrate"])
-    s_kpi.add_argument("rest", nargs="*", help="thread_id [note] or unlock reason")
+    s_kpi = sub.add_parser("kpi", help="Inspect or manage T3 Code KPI gate (status, off/pause/unlock, on/resume/lock, allow, fire, defer, clear, calibrate)")
+    s_kpi.add_argument(
+        "action",
+        nargs="?",
+        default="status",
+        choices=["status", "allow", "fire", "defer", "clear", "unlock", "pause", "off", "disable", "lock", "resume", "on", "enable", "refresh", "calibrate"],
+    )
+    s_kpi.add_argument("rest", nargs="*", help="[duration] [reason] for off/pause/unlock (e.g. '1h', 'today', '1d', 'until 5pm', 'forever'), or thread_id [note]")
+    s_kpi.add_argument("--for", dest="duration", default=None, help="Explicit override duration (e.g. 30m, 1h, 2h, 4h, today, 1d, 3d, 1w, until 5pm, forever)")
     s_kpi.add_argument("--limit", type=int, default=25, help="Max threads for calibrate")
     s_kpi.add_argument("--all", action="store_true", help="Include settled threads in calibrate")
     s_kpi.add_argument("--no-llm", action="store_true", help="Tier-1 only dry-run in calibrate")
