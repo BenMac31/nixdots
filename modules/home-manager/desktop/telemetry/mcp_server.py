@@ -242,13 +242,66 @@ TOOLS = [
         },
     },
     {
+        "name": "telemetry_venues",
+        "description": (
+            "Compare productivity across physical venues (cafes, home, office, coworking) and summarize commutes "
+            "(duration, distance, route, mode). Joins location segments with desktop productive/drift %, evdev KPM, "
+            "T3 prompts, dual-profile mobile screen time, and net productive yield including commute overhead."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **WINDOW_PROPS,
+                "sync": {"type": "boolean", "description": "Sync fresh data from telem-hub before computing."},
+                "format": {"type": "string", "enum": ["markdown", "json"], "description": "Output format (default json)."},
+            },
+        },
+    },
+    {
+        "name": "telemetry_mobile",
+        "description": (
+            "Mobile phone telemetry across both Work and Personal Android profiles: screen time, unlocks, "
+            "category breakdown (productive/comms/drift), top apps per profile, and hourly distribution."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **WINDOW_PROPS,
+                "profile": {"type": "string", "enum": ["all", "personal", "work"], "description": "Filter by Android profile (default all)."},
+                "sync": {"type": "boolean", "description": "Sync fresh data from telem-hub before computing."},
+                "format": {"type": "string", "enum": ["markdown", "json"], "description": "Output format (default json)."},
+            },
+        },
+    },
+    {
+        "name": "telemetry_place",
+        "description": (
+            "Manage saved venues (geofences + Wi-Fi BSSID fingerprints) on telem-hub: list places, add/rename a venue "
+            "(with optional here=true to attach current laptop Wi-Fi + latest phone GPS), delete a place, or trigger sync."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "add", "delete", "sync", "recompute"], "description": "Action (default list)."},
+                "name": {"type": "string", "description": "Venue name (for add) or place ID (for delete)."},
+                "venue_type": {"type": "string", "enum": ["home", "office", "cafe", "coworking", "gym", "restaurant", "transit", "errand", "other"]},
+                "here": {"type": "boolean", "description": "Attach current laptop Wi-Fi BSSID/SSID and latest phone GPS."},
+                "lat": {"type": "number"},
+                "lon": {"type": "number"},
+                "radius": {"type": "number", "description": "Geofence radius in meters (default 65)."},
+                "bssid": {"type": "string", "description": "Optional Wi-Fi BSSID MAC address."},
+                "ssid": {"type": "string", "description": "Optional non-generic Wi-Fi SSID."},
+            },
+        },
+    },
+    {
         "name": "telemetry_sql",
-        "description": "Run a read-only SQLite query (SELECT/WITH/PRAGMA) against local T3 Code DB ('t3'), ActivityWatch DB ('aw'), or triage DB ('triage').",
+        "description": "Run a read-only SQLite query (SELECT/WITH/PRAGMA) against local T3 Code DB ('t3'), ActivityWatch DB ('aw'), triage DB ('triage'), or synced mobile/venue cache DB ('mobile').",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Read-only SQLite SELECT/WITH query."},
-                "db": {"type": "string", "enum": ["t3", "aw", "triage"], "description": "Target DB: 't3' (default), 'aw', or 'triage'."},
+                "db": {"type": "string", "enum": ["t3", "aw", "triage", "mobile"], "description": "Target DB: 't3' (default), 'aw', 'triage', or 'mobile'."},
                 "limit": {"type": "integer", "description": "Max rows returned (default 100, max 500)."},
             },
             "required": ["query"],
@@ -388,6 +441,41 @@ def call_tool(name: str, args: dict) -> dict:
             cmd += ["--html", str(args["html_path"])]
         if args.get("format", "json") == "json":
             cmd.append("--json")
+    elif name == "telemetry_venues":
+        cmd = ["venues"]
+        _append_window_args(cmd, args)
+        if args.get("sync"):
+            cmd.append("--sync")
+        if args.get("format", "json") == "json":
+            cmd.append("--json")
+    elif name == "telemetry_mobile":
+        cmd = ["mobile"]
+        _append_window_args(cmd, args)
+        if args.get("profile"):
+            cmd += ["--profile", str(args["profile"])]
+        if args.get("sync"):
+            cmd.append("--sync")
+        if args.get("format", "json") == "json":
+            cmd.append("--json")
+    elif name == "telemetry_place":
+        action = str(args.get("action") or "list")
+        cmd = ["place", action, "--json"]
+        if args.get("name"):
+            cmd.append(str(args["name"]))
+        if args.get("venue_type"):
+            cmd += ["--type", str(args["venue_type"])]
+        if args.get("here"):
+            cmd.append("--here")
+        if args.get("lat") is not None:
+            cmd += ["--lat", str(float(args["lat"]))]
+        if args.get("lon") is not None:
+            cmd += ["--lon", str(float(args["lon"]))]
+        if args.get("radius") is not None:
+            cmd += ["--radius", str(float(args["radius"]))]
+        if args.get("bssid"):
+            cmd += ["--bssid", str(args["bssid"])]
+        if args.get("ssid"):
+            cmd += ["--ssid", str(args["ssid"])]
     elif name == "telemetry_sql":
         limit = min(500, max(1, int(args.get("limit") or 100)))
         cmd = ["sql", str(args["query"]), "--db", str(args.get("db") or "t3"), "--limit", str(limit)]

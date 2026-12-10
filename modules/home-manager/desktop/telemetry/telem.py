@@ -3392,6 +3392,16 @@ def compute_gaps(
     if span_end > cur:
         raw_gaps.append((cur, span_end))
 
+    loc_segs: list[dict] = []
+    mob_events: list[dict] = []
+    try:
+        import mobile_sync
+        import mobile_analytics
+        loc_segs = mobile_sync.load_location_segments(start.timestamp(), end.timestamp())
+        mob_events = mobile_sync.load_mobile_app_events(start.timestamp(), end.timestamp())
+    except Exception:
+        mobile_analytics = None
+
     gaps_out: list[dict] = []
     for gs, ge in raw_gaps:
         dur_s = ge - gs
@@ -3409,6 +3419,12 @@ def compute_gaps(
 
         mob_in = [m for m in mobile_msgs if (gs - 60.0) <= m["ts"] <= (ge + 60.0)]
         mk_in = [m for m in markers if (gs - 600.0) <= m["ts"] <= (ge + 600.0)]
+        mob_loc = (
+            mobile_analytics.annotate_gap(gs, ge, loc_segs, mob_events)
+            if mobile_analytics is not None and (loc_segs or mob_events)
+            else {"location_context": [], "has_commute": False, "mobile_work_minutes": 0.0, "mobile_personal_minutes": 0.0, "mobile_top_apps": []}
+        )
+        explained = bool(mk_in) or bool(mob_loc["has_commute"])
         gaps_out.append({
             "start": fmt_local_time(datetime.fromtimestamp(gs, tz=timezone.utc)),
             "end": fmt_local_time(datetime.fromtimestamp(ge, tz=timezone.utc)),
@@ -3421,8 +3437,12 @@ def compute_gaps(
                 {"time": m["time"], "project": m["project"], "title": m["title"][:60]}
                 for m in mob_in
             ],
+            "location_context": mob_loc["location_context"],
+            "mobile_work_minutes": mob_loc["mobile_work_minutes"],
+            "mobile_personal_minutes": mob_loc["mobile_personal_minutes"],
+            "mobile_top_apps": mob_loc["mobile_top_apps"],
             "markers_in_gap": [{"timestamp": m["timestamp"], "tag": m["tag"], "note": m["note"]} for m in mk_in],
-            "needs_explanation": (dur_s >= 20 * 60.0) and not mk_in,
+            "needs_explanation": (dur_s >= 20 * 60.0) and not explained,
         })
 
     # Calendar cross-check against aw-watcher-media mic_active.
@@ -3506,8 +3526,13 @@ def render_gaps_markdown(gaps: dict) -> str:
         lines.append("- None.")
     for g in gaps["gaps"]:
         mob = f" | **{len(g['mobile_t3_prompts'])} mobile T3 prompts**" if g["mobile_t3_prompts"] else ""
+        loc = f" | loc: {'; '.join(g['location_context'])}" if g.get("location_context") else ""
+        mscr = ""
+        if g.get("mobile_work_minutes") or g.get("mobile_personal_minutes"):
+            apps = f" ({', '.join(g['mobile_top_apps'])})" if g.get("mobile_top_apps") else ""
+            mscr = f" | phone: W {g.get('mobile_work_minutes', 0)}m / P {g.get('mobile_personal_minutes', 0)}m{apps}"
         mk = f" | markers: {', '.join(m['tag'] for m in g['markers_in_gap'])}" if g["markers_in_gap"] else ""
-        lines.append(f"- {g['start']}-{g['end']} (**{g['duration_minutes']}m**, `{g['kind']}`){mob}{mk}")
+        lines.append(f"- {g['start']}-{g['end']} (**{g['duration_minutes']}m**, `{g['kind']}`){loc}{mscr}{mob}{mk}")
 
     lines += ["", "## 2. Calendar vs. Laptop Mic"]
     if not gaps["calendar_mic_check"]:
@@ -3772,6 +3797,15 @@ def compute_packet(
         "by_project": (t3.get("by_project") or [])[:8],
     }
 
+    mobile_summary = None
+    venue_summary = None
+    try:
+        import mobile_analytics
+        mobile_summary = mobile_analytics.compute_mobile_summary(start, end, window_label, cat_cfg)
+        venue_summary = mobile_analytics.compute_venue_analytics(start, end, window_label, desktop_raw, t3, cat_cfg)
+    except Exception:
+        pass
+
     return {
         "window": window_label,
         "start_utc": start.isoformat().replace("+00:00", "Z"),
@@ -3782,6 +3816,8 @@ def compute_packet(
         "comms": strip_internal(comms),
         "markers": gaps["markers"],
         "t3_summary": t3_compact,
+        "mobile": mobile_summary,
+        "venues": venue_summary,
     }
 
 
@@ -3801,6 +3837,14 @@ def render_packet_markdown(packet: dict) -> str:
         "",
         render_comms_markdown(packet["comms"], packet["window"]),
     ]
+    try:
+        import mobile_analytics
+        if (packet.get("venues") or {}).get("available"):
+            sections += ["", "---", "", mobile_analytics.render_venues_markdown(packet["venues"])]
+        if (packet.get("mobile") or {}).get("available"):
+            sections += ["", "---", "", mobile_analytics.render_mobile_markdown(packet["mobile"])]
+    except Exception:
+        pass
     return "\n".join(sections)
 
 
@@ -3879,6 +3923,26 @@ def cmd_status(args) -> int:
                 health_warnings.append(f"STALE (>24h): {matched[0]} ({desc}) last event {round(min(ages)/60.0, 1)}h ago.")
 
     overrides_count = len(triage_mod.list_overrides(DEFAULT_TRIAGE_DB, limit=1000))
+    mobile_hub_info: dict = {"configured": False}
+    try:
+        import mobile_sync
+        hub = mobile_sync.HubClient()
+        cache = mobile_sync.get_cache_status()
+        hub_health = None
+        if hub.configured():
+            try:
+                hub_health = hub.health(timeout=3.0)
+            except Exception as exc:
+                hub_health = {"ok": False, "error": str(exc)}
+        mobile_hub_info = {
+            "configured": hub.configured(),
+            "url": hub.base_url,
+            "hub_health": hub_health,
+            "local_cache": cache,
+        }
+    except Exception:
+        pass
+
     payload = {
         "healthy": len(health_warnings) == 0,
         "health_warnings": health_warnings,
@@ -3887,6 +3951,7 @@ def cmd_status(args) -> int:
         "bucket_health": bucket_health,
         "t3code_db": {"path": str(DEFAULT_T3_DB), "available": t3_ok, "total_runs": t3_runs, "latest_run": t3_latest},
         "triage_db": {"path": str(DEFAULT_TRIAGE_DB), "exists": DEFAULT_TRIAGE_DB.exists(), "overrides": overrides_count},
+        "mobile_hub": mobile_hub_info,
         "categories_file": {"path": str(DEFAULT_CATEGORIES), "exists": DEFAULT_CATEGORIES.exists()},
         "goals_file": {"path": str(DEFAULT_GOALS), "exists": DEFAULT_GOALS.exists()},
     }
@@ -3906,6 +3971,15 @@ def cmd_status(args) -> int:
             print(f"  - {bname}: {bh['rows']} rows (latest: {bh['latest'] or 'none'})")
         print(f"t3code DB ({DEFAULT_T3_DB}): {'OK' if t3_ok else 'MISSING'} ({t3_runs} runs, latest {t3_latest})")
         print(f"triage DB ({DEFAULT_TRIAGE_DB}): {'OK' if DEFAULT_TRIAGE_DB.exists() else 'will initialize on first audit'} ({overrides_count} manual overrides)")
+        hh = mobile_hub_info.get("hub_health") or {}
+        lc = mobile_hub_info.get("local_cache") or {}
+        cur_seg = (hh.get("current_segment") or lc.get("current_segment") or {})
+        cur_label = f", current={cur_seg.get('place_name')}" if cur_seg.get("place_name") else ""
+        print(
+            f"mobile hub ({mobile_hub_info.get('url', '-')}): "
+            f"{'OK' if hh.get('ok') else ('UNCONFIGURED' if not mobile_hub_info.get('configured') else 'UNREACHABLE')}"
+            f" (places={hh.get('places_count', lc.get('places_count', 0))}{cur_label})"
+        )
         print(f"categories ({DEFAULT_CATEGORIES}): {'OK' if DEFAULT_CATEGORIES.exists() else 'default fallback'}")
         print(f"goals ({DEFAULT_GOALS}): {'OK' if DEFAULT_GOALS.exists() else 'default fallback'}")
     return 0
@@ -4272,6 +4346,9 @@ def cmd_sql(args) -> int:
         db_path = DEFAULT_T3_DB
     elif args.db == "aw":
         db_path = DEFAULT_AW_DB
+    elif args.db == "mobile":
+        import mobile_sync
+        db_path = mobile_sync.DEFAULT_MOBILE_DB
     else:
         db_path = DEFAULT_TRIAGE_DB
     conn = open_ro_sqlite(db_path)
@@ -4431,6 +4508,137 @@ def cmd_kpi(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_venues(args) -> int:
+    import mobile_analytics
+    import mobile_sync
+
+    if getattr(args, "sync", False):
+        mobile_sync.sync_from_hub()
+    start, end, label = _window_from_args(args)
+    cat_cfg = load_categories()
+    aw = AWReader(args.host, args.port)
+    desktop_raw = build_desktop_segments(aw, start, end, cat_cfg, keep_raw_urls=args.raw_urls)
+    t3 = compute_t3_metrics(start, end)
+    data = mobile_analytics.compute_venue_analytics(start, end, label, desktop_raw, t3, cat_cfg)
+    if args.json:
+        print(json.dumps(data, indent=2))
+    else:
+        print(mobile_analytics.render_venues_markdown(data))
+    return 0
+
+
+def cmd_mobile(args) -> int:
+    import mobile_analytics
+    import mobile_sync
+
+    if getattr(args, "sync", False):
+        mobile_sync.sync_from_hub()
+    start, end, label = _window_from_args(args)
+    cat_cfg = load_categories()
+    data = mobile_analytics.compute_mobile_summary(start, end, label, cat_cfg, profile_filter=args.profile)
+    if args.json:
+        print(json.dumps(data, indent=2))
+    else:
+        print(mobile_analytics.render_mobile_markdown(data))
+    return 0
+
+
+def cmd_place(args) -> int:
+    import mobile_sync
+
+    hub = mobile_sync.HubClient()
+    action = (args.action or "list").lower()
+
+    if action == "sync":
+        res = mobile_sync.sync_from_hub()
+        print(json.dumps(res, indent=2) if args.json else f"Sync: {res}")
+        return 0 if res.get("ok") else 1
+
+    if action == "recompute":
+        if not hub.configured():
+            print("Hub token not configured (~/.config/telemetry/hub-token).", file=sys.stderr)
+            return 1
+        res = hub.recompute(days=args.days or 30.0, allow_osm=not args.no_osm)
+        sync_res = mobile_sync.sync_from_hub()
+        out = {"recompute": res, "sync": sync_res}
+        print(json.dumps(out, indent=2) if args.json else f"Recomputed {res.get('segments')} segments; synced {sync_res.get('segments_synced')}.")
+        return 0
+
+    if action == "list":
+        places = hub.list_places() if hub.configured() else mobile_sync.load_cached_places()
+        if args.json:
+            print(json.dumps({"places": places}, indent=2))
+        else:
+            if not places:
+                print("No saved places yet. Use `telem place add \"Sightglass Coffee\" --type cafe --here`.")
+            for pl in places:
+                loc = f"({pl['lat']:.5f}, {pl['lon']:.5f}, r={int(pl['radius_m'])}m)" if pl.get("lat") is not None else "(wifi-only)"
+                wifi = f" bssids={pl.get('wifi_bssids') or []}" if pl.get("wifi_bssids") else ""
+                print(f"  [{pl['id']}] {pl['name']} [{pl['venue_type']}] {loc}{wifi}")
+        return 0
+
+    if action == "add":
+        if not hub.configured():
+            print("Hub token not configured (~/.config/telemetry/hub-token).", file=sys.stderr)
+            return 1
+        name = " ".join(args.name or []).strip()
+        if not name:
+            print("Usage: telem place add \"Place Name\" [--type cafe|home|office|coworking|gym|restaurant|other] [--here]", file=sys.stderr)
+            return 2
+        lat = args.lat
+        lon = args.lon
+        bssids = list(args.bssid or [])
+        ssids = list(args.ssid or [])
+
+        if args.here:
+            wifi = mobile_sync.read_wifi_state()
+            if wifi.get("bssid"):
+                bssids.append(wifi["bssid"])
+            if wifi.get("ssid"):
+                ssids.append(wifi["ssid"])
+            if lat is None or lon is None:
+                mobile_sync.sync_from_hub()
+                st = mobile_sync.get_cache_status()
+                lp = st.get("latest_ping") or {}
+                if lp.get("lat") is not None and lp.get("lon") is not None:
+                    lat = float(lp["lat"])
+                    lon = float(lp["lon"])
+                    if lp.get("wifi_bssid"):
+                        bssids.append(str(lp["wifi_bssid"]))
+                    if lp.get("wifi_ssid"):
+                        ssids.append(str(lp["wifi_ssid"]))
+
+        body = {
+            "name": name,
+            "venue_type": args.venue_type,
+            "lat": lat,
+            "lon": lon,
+            "radius_m": args.radius,
+            "wifi_bssids": bssids,
+            "wifi_ssids": ssids,
+        }
+        res = hub.upsert_place(body)
+        mobile_sync.sync_from_hub()
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            pl = res.get("place") or {}
+            print(f"Saved place [{pl.get('id')}]: {pl.get('name')} ({pl.get('venue_type')}) bssids={pl.get('wifi_bssids')}")
+        return 0
+
+    if action == "delete":
+        if not hub.configured() or not args.name:
+            print("Usage: telem place delete <id>", file=sys.stderr)
+            return 2
+        pid = int(args.name[0])
+        res = hub.delete_place(pid)
+        mobile_sync.sync_from_hub()
+        print(json.dumps(res, indent=2) if args.json else f"Deleted place {pid}: {res}")
+        return 0
+
+    return 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="telem", description="Personal ADHD telemetry, T3 Code metrics & strategic audit CLI (v2)")
     p.add_argument("--host", default=DEFAULT_AW_HOST)
@@ -4522,11 +4730,37 @@ def build_parser() -> argparse.ArgumentParser:
     s_md.add_argument("--html", default=None, help="Write printable clinical HTML report to this path")
     s_md.set_defaults(func=cmd_meds)
 
-    s_sql = sub.add_parser("sql", help="Run a read-only SQLite query against T3 Code, ActivityWatch, or triage DB")
+    s_sql = sub.add_parser("sql", help="Run a read-only SQLite query against T3 Code, ActivityWatch, triage, or mobile cache DB")
     s_sql.add_argument("query")
-    s_sql.add_argument("--db", choices=["t3", "aw", "triage"], default="t3")
+    s_sql.add_argument("--db", choices=["t3", "aw", "triage", "mobile"], default="t3")
     s_sql.add_argument("--limit", type=int, default=200)
     s_sql.set_defaults(func=cmd_sql)
+
+    s_ven = sub.add_parser("venues", help="Compare productivity, drift, T3 prompts, mobile time, and commute overhead across venues")
+    add_window_flags(s_ven)
+    s_ven.add_argument("--sync", action="store_true", help="Pull latest data from telem-hub before computing")
+    s_ven.set_defaults(func=cmd_venues)
+
+    s_mob = sub.add_parser("mobile", help="Mobile screen time and app breakdown across Work and Personal profiles")
+    add_window_flags(s_mob)
+    s_mob.add_argument("--profile", choices=["all", "personal", "work"], default="all")
+    s_mob.add_argument("--sync", action="store_true", help="Pull latest data from telem-hub before computing")
+    s_mob.set_defaults(func=cmd_mobile)
+
+    s_pl = sub.add_parser("place", help="List, add/label, delete, or sync named venues (geofences + Wi-Fi BSSIDs)")
+    s_pl.add_argument("action", nargs="?", default="list", choices=["list", "add", "delete", "sync", "recompute"])
+    s_pl.add_argument("name", nargs="*", help="Place name (for add) or place ID (for delete)")
+    s_pl.add_argument("--type", dest="venue_type", default="cafe", choices=["home", "office", "cafe", "coworking", "gym", "restaurant", "transit", "errand", "other"])
+    s_pl.add_argument("--here", action="store_true", help="Attach current laptop Wi-Fi BSSID/SSID and latest phone GPS coordinates")
+    s_pl.add_argument("--lat", type=float, default=None)
+    s_pl.add_argument("--lon", type=float, default=None)
+    s_pl.add_argument("--radius", type=float, default=65.0)
+    s_pl.add_argument("--bssid", action="append", default=[])
+    s_pl.add_argument("--ssid", action="append", default=[])
+    s_pl.add_argument("--days", type=float, default=30.0, help="Days to recompute (for recompute)")
+    s_pl.add_argument("--no-osm", action="store_true", help="Skip external OSM lookup during recompute")
+    s_pl.add_argument("--json", action="store_true")
+    s_pl.set_defaults(func=cmd_place)
 
     s_kpi = sub.add_parser("kpi", help="Inspect or manage T3 Code KPI gate (status, allow, fire, defer, clear, unlock, lock, calibrate)")
     s_kpi.add_argument("action", nargs="?", default="status", choices=["status", "allow", "fire", "defer", "clear", "unlock", "lock", "refresh", "calibrate"])

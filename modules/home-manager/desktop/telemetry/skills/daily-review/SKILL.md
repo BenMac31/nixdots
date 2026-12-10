@@ -19,7 +19,7 @@ All human-facing timestamps must be in **Pacific Time (PT)**. Never use em dashe
 Run both calls in parallel (via `telemetry` MCP tools `telemetry_packet` and `telemetry_slices` if loaded, otherwise CLI `telem`):
 
 1. `telem packet --today --json` (or `--yesterday` / `--since YYYY-MM-DD` matching the user's request).
-   - Gives you `audit` (including `wall_clock_reconciliation` and `p0_markers_applied`), `hourly`, `gaps` (with `calendar_mic_check` and `suggested_questions`), `comms` (drafts by status + outbound recipient domains split prospect vs vendor/ops), `markers`, and `t3_summary` in a single call.
+   - Gives you `audit` (including `wall_clock_reconciliation` and `p0_markers_applied`), `hourly`, `gaps` (with `calendar_mic_check`, location/commute + phone context inside gaps, and `suggested_questions`), `comms` (drafts by status + outbound recipient domains split prospect vs vendor/ops), `markers`, `t3_summary`, `mobile` (Work vs Personal screen time), and `venues` (productivity by venue + commutes) in a single call.
 2. `telem slices --today --out /tmp/telem-slices --n 4 --json`
    - Exports 4 balanced chronological Markdown files (`slice_1.md` .. `slice_4.md`) interleaving T3 top-level user+assistant transcripts, 5-minute ActivityWatch + evdev input cadence blocks, Comms Hub events, and markers.
 

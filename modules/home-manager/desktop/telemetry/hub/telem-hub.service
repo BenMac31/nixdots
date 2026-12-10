@@ -1,0 +1,20 @@
+[Unit]
+Description=Ben Personal Telemetry Ingest Hub (Mobile Usage + GPS/Venue/Commute)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=benadmin
+Group=benadmin
+WorkingDirectory=/opt/telem-hub
+ExecStart=/usr/bin/python3 /opt/telem-hub/server.py --host 127.0.0.1 --port 8785 --db /var/lib/telem-hub/telem.sqlite --token-file /etc/telem-hub/token --apk-path /var/lib/telem-hub/telem-mobile.apk
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/telem-hub
+
+[Install]
+WantedBy=multi-user.target

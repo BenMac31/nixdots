@@ -8,6 +8,8 @@ let
 
   awDbPath = "${config.home.homeDirectory}/.local/share/activitywatch/aw-server-rust/sqlite.db";
   triageDbPath = "${config.home.homeDirectory}/.local/share/telemetry/triage.sqlite";
+  mobileDbPath = "${config.home.homeDirectory}/.local/share/telemetry/mobile_cache.sqlite";
+  hubTokenPath = "${config.xdg.configHome}/telemetry/hub-token";
   categoriesPath = "${config.xdg.configHome}/telemetry/categories.toml";
   goalsPath = "${config.xdg.configHome}/telemetry/goals.md";
   poolUrl = config.services.ai-pool.url or "http://xiaserver:8317";
@@ -18,6 +20,8 @@ let
     cp ${./triage.py} $out/triage.py
     cp ${./kpi_gate.py} $out/kpi_gate.py
     cp ${./meds_pk.py} $out/meds_pk.py
+    cp ${./mobile_sync.py} $out/mobile_sync.py
+    cp ${./mobile_analytics.py} $out/mobile_analytics.py
   '';
 
   checkinUrl = "https://xiaserver.prairiedog-galaxy.ts.net/checkin";
@@ -29,6 +33,9 @@ let
     export TELEM_AW_DB="''${TELEM_AW_DB:-${awDbPath}}"
     export TELEM_T3_DB="''${TELEM_T3_DB:-${cfg.t3StateDb}}"
     export TELEM_TRIAGE_DB="''${TELEM_TRIAGE_DB:-${triageDbPath}}"
+    export TELEM_MOBILE_DB="''${TELEM_MOBILE_DB:-${mobileDbPath}}"
+    export TELEM_HUB_URL="''${TELEM_HUB_URL:-${cfg.hubUrl}}"
+    export TELEM_HUB_TOKEN_FILE="''${TELEM_HUB_TOKEN_FILE:-${hubTokenPath}}"
     export TELEM_CATEGORIES="''${TELEM_CATEGORIES:-${categoriesPath}}"
     export TELEM_GOALS="''${TELEM_GOALS:-${goalsPath}}"
     export TELEM_CHECKIN_URL="''${TELEM_CHECKIN_URL:-${checkinUrl}}"
@@ -114,6 +121,9 @@ let
     export PYTHONPATH="${telemLibDir}''${PYTHONPATH:+:$PYTHONPATH}"
     export TELEM_T3_DB="''${TELEM_T3_DB:-${cfg.t3StateDb}}"
     export TELEM_TRIAGE_DB="''${TELEM_TRIAGE_DB:-${triageDbPath}}"
+    export TELEM_MOBILE_DB="''${TELEM_MOBILE_DB:-${mobileDbPath}}"
+    export TELEM_HUB_URL="''${TELEM_HUB_URL:-${cfg.hubUrl}}"
+    export TELEM_HUB_TOKEN_FILE="''${TELEM_HUB_TOKEN_FILE:-${hubTokenPath}}"
     export TELEM_GOALS="''${TELEM_GOALS:-${goalsPath}}"
     export TELEM_CHECKIN_URL="''${TELEM_CHECKIN_URL:-${checkinUrl}}"
     export TELEM_CODEX_BIN="''${TELEM_CODEX_BIN:-${config.home.profileDirectory}/bin/codex}"
@@ -129,7 +139,8 @@ let
       --playerctl ${pkgs.playerctl}/bin/playerctl \
       --pgrep ${pkgs.procps}/bin/pgrep \
       --hyprctl ${pkgs.hyprland}/bin/hyprctl \
-      --dbus-monitor ${pkgs.dbus}/bin/dbus-monitor
+      --dbus-monitor ${pkgs.dbus}/bin/dbus-monitor \
+      --nmcli ${pkgs.networkmanager}/bin/nmcli
   '';
 
   inputWatcherBin = pkgs.writeShellScript "telemetry-input-watcher" ''
@@ -193,6 +204,11 @@ in
       type = lib.types.bool;
       default = true;
       description = "Register telem-mcp in Claude, Codex, and Antigravity MCP configs on activation.";
+    };
+    hubUrl = lib.mkOption {
+      type = lib.types.str;
+      default = "https://ben-comms-hub.prairiedog-galaxy.ts.net:8785";
+      description = "Tailnet-only URL of the personal mobile and location telemetry ingest hub.";
     };
   };
 

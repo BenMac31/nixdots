@@ -691,6 +691,7 @@ def main() -> int:
     parser.add_argument("--pgrep", default="pgrep")
     parser.add_argument("--hyprctl", default="hyprctl")
     parser.add_argument("--dbus-monitor", default="dbus-monitor")
+    parser.add_argument("--nmcli", default="nmcli")
     args = parser.parse_args()
 
     signal.signal(signal.SIGTERM, _handle_stop)
@@ -709,6 +710,44 @@ def main() -> int:
     proxy_srv = start_cors_forwarder(args.host, args.port, args.proxy_port, kpi_service=kpi_svc)
     sleep_watcher = SleepWatcher(args.dbus_monitor)
     sleep_watcher.start()
+
+    # Background mobile/venue sync + laptop Wi-Fi venue sensor (never blocks 3s desktop loop).
+    def _mobile_sync_loop():
+        try:
+            import mobile_sync
+        except Exception:
+            return
+        wifi_bucket = f"aw-watcher-wifi_{hostname}"
+        last_pushed_bssid = ""
+        last_push_ts = 0.0
+        while RUNNING:
+            try:
+                if not sleep_watcher.is_sleeping():
+                    wifi = mobile_sync.read_wifi_state(args.nmcli)
+                    aw.heartbeat(wifi_bucket, "wifi.status", wifi, pulsetime=90.0)
+                    now_ts = time.time()
+                    bssid = str(wifi.get("bssid") or "")
+                    ssid = str(wifi.get("ssid") or "")
+                    if wifi.get("connected") and (bssid or ssid):
+                        if bssid != last_pushed_bssid or (now_ts - last_push_ts) >= 180.0:
+                            hub = mobile_sync.HubClient()
+                            if hub.configured():
+                                try:
+                                    hub.post_laptop_wifi(hostname, ssid, bssid, ts=now_ts)
+                                    last_pushed_bssid = bssid
+                                    last_push_ts = now_ts
+                                except Exception:
+                                    pass
+                    mobile_sync.sync_from_hub(aw_client=aw, hostname=hostname)
+            except Exception:
+                pass
+            for _ in range(60):
+                if not RUNNING:
+                    break
+                time.sleep(0.5)
+
+    mobile_thread = threading.Thread(target=_mobile_sync_loop, daemon=True)
+    mobile_thread.start()
 
     session_bucket = f"aw-watcher-session_{hostname}"
     media_bucket = f"aw-watcher-media_{hostname}"
