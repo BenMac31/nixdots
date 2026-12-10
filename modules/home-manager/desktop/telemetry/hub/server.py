@@ -31,6 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import pk_summary
 import venues
 
 
@@ -498,6 +499,108 @@ class TelemHubStore:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def query_markers_for_day(self, day_key: str, tag: str | None = None) -> list[dict[str, Any]]:
+        start_ts, end_ts = pk_summary.waking_day_bounds(day_key)
+        with self._lock:
+            if tag:
+                rows = self.conn.execute(
+                    """
+                    SELECT id, marker_uid, device_id, profile, ts, tag, note, lat, lon, received_at
+                    FROM mobile_markers
+                    WHERE ts >= ? AND ts < ? AND tag = ?
+                    ORDER BY ts DESC, id DESC
+                    """,
+                    (start_ts, end_ts, tag),
+                ).fetchall()
+            else:
+                rows = self.conn.execute(
+                    """
+                    SELECT id, marker_uid, device_id, profile, ts, tag, note, lat, lon, received_at
+                    FROM mobile_markers
+                    WHERE ts >= ? AND ts < ?
+                    ORDER BY ts DESC, id DESC
+                    """,
+                    (start_ts, end_ts),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def insert_marker(self, body: dict[str, Any]) -> dict[str, Any]:
+        now = time.time()
+        tag = str(body.get("tag") or "").strip().lower()[:64]
+        if not tag:
+            raise ValueError("tag is required")
+        note = str(body.get("note") or "").strip()[:300]
+        ts = _parse_ts(body.get("at") or body.get("ts") or body.get("timestamp"), now)
+        device_id = str(body.get("device_id") or body.get("source") or "grail").strip()[:120]
+        profile = str(body.get("profile") or "personal").strip().lower()
+        if profile not in ("personal", "work"):
+            profile = "personal"
+        lat = float(body["lat"]) if body.get("lat") is not None else None
+        lon = float(body["lon"]) if body.get("lon") is not None else None
+        uid = str(body.get("marker_uid") or body.get("uid") or _sha1_uid(device_id, int(round(ts)), tag, note, now))
+        with self._lock:
+            self.conn.execute(
+                """
+                INSERT OR REPLACE INTO mobile_markers (
+                    marker_uid, device_id, profile, ts, tag, note, lat, lon, received_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (uid, device_id, profile, ts, tag, note, lat, lon, now),
+            )
+            row = self.conn.execute(
+                "SELECT id, marker_uid, device_id, profile, ts, tag, note, lat, lon, received_at FROM mobile_markers WHERE marker_uid = ?",
+                (uid,),
+            ).fetchone()
+            self.conn.commit()
+        day_key = pk_summary.waking_day_key(ts)
+        day_markers = self.query_markers_for_day(day_key)
+        pk = pk_summary.build_pk_day_summary(day_markers, day_key, now)
+        return {"ok": True, "marker": dict(row) if row else None, "day_key": day_key, "pk": pk}
+
+    def delete_marker(self, marker_uid: str) -> dict[str, Any]:
+        now = time.time()
+        with self._lock:
+            row = self.conn.execute("SELECT ts FROM mobile_markers WHERE marker_uid = ?", (marker_uid,)).fetchone()
+            if not row:
+                return {"ok": False}
+            day_key = pk_summary.waking_day_key(float(row["ts"]))
+            self.conn.execute("DELETE FROM mobile_markers WHERE marker_uid = ?", (marker_uid,))
+            self.conn.commit()
+        day_markers = self.query_markers_for_day(day_key)
+        pk = pk_summary.build_pk_day_summary(day_markers, day_key, now)
+        return {"ok": True, "day_key": day_key, "pk": pk}
+
+    def query_day_summary(self, day_key: str) -> dict[str, Any]:
+        now = time.time()
+        start_ts, end_ts = pk_summary.waking_day_bounds(day_key)
+        markers = self.query_markers_for_day(day_key)
+        pk = pk_summary.build_pk_day_summary(markers, day_key, now)
+        segments = self.query_segments(start_ts, end_ts)
+        with self._lock:
+            rows = self.conn.execute(
+                """
+                SELECT profile, SUM(duration_sec) AS sec
+                FROM mobile_app_events
+                WHERE end_ts >= ? AND start_ts <= ?
+                GROUP BY profile
+                """,
+                (start_ts, end_ts),
+            ).fetchall()
+        mob = {str(r["profile"]): round(float(r["sec"] or 0.0) / 60.0, 1) for r in rows}
+        cur_venue = segments[-1]["place_name"] if segments else None
+        return {
+            "ok": True,
+            "day_key": day_key,
+            "current_venue": cur_venue,
+            "segments": segments,
+            "mobile": {
+                "work_minutes": mob.get("work", 0.0),
+                "personal_minutes": mob.get("personal", 0.0),
+            },
+            "markers": markers,
+            "pk": pk,
+        }
+
     def health(self) -> dict[str, Any]:
         with self._lock:
             app_counts = {}
@@ -604,6 +707,22 @@ def make_handler(store: TelemHubStore, token: str):
                 self._send_json(200, {"places": store.list_places()})
                 return
 
+            if path == "/api/v1/markers":
+                now = time.time()
+                day_key = (qs.get("day") or [pk_summary.waking_day_key(now)])[0].strip()
+                tag = (qs.get("tag") or [""])[0].strip().lower() or None
+                markers = store.query_markers_for_day(day_key, tag=tag)
+                pk_markers = markers if tag is None else store.query_markers_for_day(day_key, tag="meds")
+                pk = pk_summary.build_pk_day_summary(pk_markers, day_key, now)
+                self._send_json(200, {"day_key": day_key, "markers": markers, "pk": pk})
+                return
+
+            if path == "/api/v1/day-summary":
+                now = time.time()
+                day_key = (qs.get("date") or qs.get("day") or [pk_summary.waking_day_key(now)])[0].strip()
+                self._send_json(200, store.query_day_summary(day_key))
+                return
+
             self._send_json(404, {"error": "not_found"})
 
         def do_POST(self) -> None:
@@ -640,6 +759,10 @@ def make_handler(store: TelemHubStore, token: str):
                     pl = store.upsert_place(body)
                     self._send_json(200, {"ok": True, "place": pl})
                     return
+                if path == "/api/v1/markers":
+                    res = store.insert_marker(body)
+                    self._send_json(201, res)
+                    return
                 if path == "/api/v1/recompute":
                     days = float(body.get("days") or 30.0)
                     allow_osm = bool(body.get("allow_osm", True))
@@ -674,6 +797,14 @@ def make_handler(store: TelemHubStore, token: str):
                     return
                 ok = store.delete_place(pid)
                 self._send_json(200 if ok else 404, {"ok": ok})
+                return
+            if path.startswith("/api/v1/markers/"):
+                uid = urllib.parse.unquote(path.rsplit("/", 1)[-1]).strip()
+                if not uid:
+                    self._send_json(400, {"error": "invalid_marker_uid"})
+                    return
+                res = store.delete_marker(uid)
+                self._send_json(200 if res.get("ok") else 404, res)
                 return
             self._send_json(404, {"error": "not_found"})
 

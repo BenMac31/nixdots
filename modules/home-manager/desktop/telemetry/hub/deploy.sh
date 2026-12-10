@@ -23,6 +23,7 @@ ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" '
 echo "[deploy] copying hub code and systemd unit..."
 scp "${SSH_OPTS[@]}" \
   "${SCRIPT_DIR}/venues.py" \
+  "${SCRIPT_DIR}/pk_summary.py" \
   "${SCRIPT_DIR}/server.py" \
   "${REMOTE_HOST}:/opt/telem-hub/"
 

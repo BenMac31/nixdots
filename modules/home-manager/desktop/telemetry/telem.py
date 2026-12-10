@@ -3614,14 +3614,29 @@ def compute_gaps(
             "needs_explanation": (dur_s >= 20 * 60.0) and not explained,
         })
 
-    # Calendar cross-check against aw-watcher-media mic_active.
-    focus_block_titles = {"block", "focus", "busy", "hold", "lunch", "gym", "workout"}
+    # Calendar cross-check against aw-watcher-media mic_active and meeting-attendance markers.
+    focus_block_titles = {
+        "block", "focus", "busy", "hold", "lunch", "gym", "workout",
+        "cold emails", "investor referrals", "yc alum intros", "ads / social", "kpi sprint",
+    }
+    attendance_markers = [
+        m for m in markers if str(m.get("tag") or "").strip().lower() == "meeting-attendance"
+    ]
     cal_check: list[dict] = []
     for ev in comms.get("calendar_events") or []:
         mic_min = round(interval_overlap_total([(ev["start_ts"], ev["end_ts"])], mic_ivs) / 60.0, 1)
-        is_focus = ev["title"].strip().lower() in focus_block_titles
+        title_l = ev["title"].strip().lower()
+        is_focus = title_l in focus_block_titles or title_l.startswith("kpi:") or title_l.startswith("[kpi]")
+        ev_id = str(ev.get("id") or "").strip()
+        attendance_note = None
+        for am in attendance_markers:
+            note_s = str(am.get("note") or "")
+            note_l = note_s.lower()
+            if (ev_id and ev_id in note_s) or (title_l and title_l in note_l):
+                attendance_note = note_s
+                break
         ended = ev["end_ts"] <= now_ts + 300.0
-        no_mic = (not is_focus) and ended and (mic_min < 1.0)
+        no_mic = (not is_focus) and (attendance_note is None) and ended and (mic_min < 1.0)
         cal_check.append({
             "start": ev["start"],
             "end": ev["end"],
@@ -3630,7 +3645,12 @@ def compute_gaps(
             "attendees_count": ev["attendees_count"],
             "mic_active_minutes": mic_min,
             "no_mic_detected": no_mic,
-            "status": "focus_block" if is_focus else ("pending_or_live" if not ended else ("mic_detected" if not no_mic else "no_mic_detected")),
+            "attendance_marker": attendance_note,
+            "status": (
+                "focus_block" if is_focus
+                else (f"marked:{attendance_note}" if attendance_note
+                      else ("pending_or_live" if not ended else ("mic_detected" if not no_mic else "no_mic_detected")))
+            ),
         })
 
     marker_tags = {str(m.get("tag") or "").strip().lower() for m in markers}
