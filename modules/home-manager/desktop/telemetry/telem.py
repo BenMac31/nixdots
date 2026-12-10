@@ -1342,12 +1342,14 @@ def _state_at(intervals: list[tuple[float, float, dict]], t: float) -> dict | No
     return None
 
 
-_CHROMIUM_HINTS = ("brave", "chromium", "chrome", "vivaldi", "edge", "opera", "arc")
+_CHROMIUM_HINTS = ("chromium", "chrome", "vivaldi", "edge", "opera", "arc")
 _FIREFOX_HINTS = ("firefox", "librewolf", "zen", "waterfox", "floorp")
 
 
 def _browser_family(name: str) -> str:
     n = name.lower()
+    if "brave" in n:
+        return "brave"
     if any(h in n for h in _CHROMIUM_HINTS):
         return "chromium"
     if any(h in n for h in _FIREFOX_HINTS):
@@ -1432,7 +1434,9 @@ def build_desktop_segments(
         b_ivs = load_intervals([bid])
         b_meta = buckets.get(bid) if isinstance(buckets, dict) else None
         b_client = str(b_meta.get("client") or "") if isinstance(b_meta, dict) else ""
-        web_ivs_by_bucket.append((bid, _browser_family(f"{bid} {b_client}"), b_ivs))
+        # Strip `_<hostname>` before matching so hostnames like `archbox` never skew browser family.
+        b_prefix = bid.split("_", 1)[0]
+        web_ivs_by_bucket.append((bid, _browser_family(f"{b_prefix} {b_client}"), b_ivs))
         web_ivs.extend(b_ivs)
     web_ivs.sort(key=lambda x: x[0])
     sess_ivs = load_intervals(sess_ids)
@@ -2088,19 +2092,20 @@ def _partition_cli_terminal_segments(
             s1 = max(pts)
         return s0, s1
 
-    def _narrow_by_fg(cands: list[dict], fg_cmd: str) -> list[dict]:
-        if len(cands) <= 1 or not fg_cmd:
-            return cands
+    def _fg_source(fg_cmd: str) -> str:
         fg_l = fg_cmd.lower()
         if "claude" in fg_l:
-            n = [s for s in cands if s.get("source") == "claude-cli"]
-            if n:
-                return n
-        elif "codex" in fg_l:
-            n = [s for s in cands if s.get("source") == "codex-cli"]
-            if n:
-                return n
-        return cands
+            return "claude-cli"
+        if "codex" in fg_l:
+            return "codex-cli"
+        return ""
+
+    def _narrow_by_fg(cands: list[dict], fg_cmd: str) -> list[dict]:
+        src = _fg_source(fg_cmd)
+        if len(cands) <= 1 or not src:
+            return cands
+        n = [s for s in cands if s.get("source") == src]
+        return n if n else cands
 
     def _add_share(uid: str, seg: dict, weight: float) -> None:
         rec = term_by_uid.setdefault(uid, {"comp": 0.0, "read": 0.0, "visits": 0, "last_end": 0.0})
@@ -2130,18 +2135,23 @@ def _partition_cli_terminal_segments(
             seg_mid = (seg_s + seg_e) / 2.0
             fg_cmd = str(seg.get("fg_cmd") or "")
 
+            fg_src = _fg_source(fg_cmd)
             exact = [
                 cs for cs, s0, s1 in spans
                 if s0 is not None and s1 is not None and seg_e >= s0 and seg_s <= s1
             ]
             exact = _narrow_by_fg(exact, fg_cmd)
-            if exact:
+            # If fg_cmd names a specific CLI (claude/codex) and no exact-overlap session matches it,
+            # allow a buffered session of that CLI to win over an unrelated long-running session.
+            if exact and (not fg_src or any(s.get("source") == fg_src for s in exact)):
                 targets = exact
             else:
                 buffered = [
                     (cs, s0, s1) for cs, s0, s1 in spans
                     if s0 is not None and s1 is not None and seg_e >= s0 - buffer_sec and seg_s <= s1 + buffer_sec
                 ]
+                if fg_src and exact:
+                    buffered = [(c, s0, s1) for c, s0, s1 in buffered if c.get("source") == fg_src]
                 if buffered:
                     narrowed_cs = _narrow_by_fg([c for c, _, _ in buffered], fg_cmd)
                     narrowed_ids = {c["unit_id"] for c in narrowed_cs}
@@ -2154,6 +2164,8 @@ def _partition_cli_terminal_segments(
 
                     min_d = min(_dist(s0, s1) for _, s0, s1 in buffered)
                     targets = [c for c, s0, s1 in buffered if abs(_dist(s0, s1) - min_d) <= 1.0]
+                elif exact:
+                    targets = exact
                 else:
                     targets = _narrow_by_fg(repo_sessions, fg_cmd)
 

@@ -396,8 +396,8 @@
     if (!isTargetInComposer(ev.target)) return;
     const len = composerLength();
     const inputType = typeof ev.inputType === "string" ? ev.inputType : "";
-    // Ignore explicit draft deletions/cuts/undos so clearing a draft is not logged as a submit.
-    if (inputType.startsWith("delete") || inputType === "historyUndo") {
+    // Ignore explicit draft deletions/cuts/undo-redo so clearing a draft is not logged as a submit.
+    if (inputType.startsWith("delete") || inputType === "historyUndo" || inputType === "historyRedo") {
       if (len === 0) state.lastKnownComposerLen = 0;
       onComposerActivity(false, false);
       return;
