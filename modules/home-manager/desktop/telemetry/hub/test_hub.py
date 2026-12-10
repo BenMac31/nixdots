@@ -157,6 +157,37 @@ class TestVenuesAndServer(unittest.TestCase):
         self.assertEqual(profiles, {"personal", "work"})
         self.assertEqual(len(sync_res["location_segments"]), 3)
 
+    def test_ingest_only_listener_blocks_reads(self):
+        ingest_httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(self.store, self.token, ingest_only=True))
+        iport = ingest_httpd.server_address[1]
+        t = threading.Thread(target=ingest_httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            hdrs = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
+            # Minimal health returns only ok/version/mode (zero PII/venues).
+            req = urllib.request.Request(f"http://127.0.0.1:{iport}/api/v1/health", headers=hdrs)
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(body.get("mode"), "ingest-only")
+                self.assertNotIn("current_segment", body)
+                self.assertNotIn("mobile_profiles", body)
+
+            # Read endpoints return 404 on ingest-only listener.
+            for blocked in ("/api/v1/sync", "/api/v1/segments", "/api/v1/places"):
+                req = urllib.request.Request(f"http://127.0.0.1:{iport}{blocked}", headers=hdrs)
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req, timeout=5.0)
+                self.assertEqual(ctx.exception.code, 404)
+
+            # POST /api/v1/mobile/batch works.
+            payload = json.dumps({"device_id": "pixel7", "profile": "personal", "app_events": []}).encode("utf-8")
+            req = urllib.request.Request(f"http://127.0.0.1:{iport}/api/v1/mobile/batch", data=payload, headers=hdrs, method="POST")
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                self.assertEqual(resp.status, 200)
+        finally:
+            ingest_httpd.shutdown()
+            ingest_httpd.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

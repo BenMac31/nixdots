@@ -547,10 +547,11 @@ def _check_auth(headers: Any, query: dict[str, list[str]], expected_token: str, 
     return False
 
 
-def make_handler(store: TelemHubStore, token: str):
+def make_handler(store: TelemHubStore, token: str, ingest_only: bool = False):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
-            sys.stderr.write(f"[telem-hub] {self.address_string()} {fmt % args}\n")
+            mode = "ingest" if ingest_only else "admin"
+            sys.stderr.write(f"[telem-hub:{mode}] {self.address_string()} {fmt % args}\n")
 
         def _send_json(self, status: int, payload: Any) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -582,7 +583,14 @@ def make_handler(store: TelemHubStore, token: str):
                 return
 
             if path == "/api/v1/health":
-                self._send_json(200, store.health())
+                if ingest_only:
+                    self._send_json(200, {"ok": True, "version": VERSION, "mode": "ingest-only"})
+                else:
+                    self._send_json(200, store.health())
+                return
+
+            if ingest_only:
+                self._send_json(404, {"error": "not_found"})
                 return
 
             if path == "/api/v1/sync":
@@ -633,6 +641,9 @@ def make_handler(store: TelemHubStore, token: str):
                     else:
                         self._send_json(200, res)
                     return
+                if ingest_only:
+                    self._send_json(404, {"error": "not_found"})
+                    return
                 if path == "/api/v1/laptop/wifi":
                     self._send_json(200, store.ingest_laptop_wifi(body))
                     return
@@ -660,6 +671,9 @@ def make_handler(store: TelemHubStore, token: str):
                 self._send_json(500, {"error": str(exc)})
 
         def do_DELETE(self) -> None:
+            if ingest_only:
+                self._send_json(404, {"error": "not_found"})
+                return
             parsed = urllib.parse.urlsplit(self.path)
             path = parsed.path.rstrip("/") or "/"
             qs = urllib.parse.parse_qs(parsed.query)
@@ -684,6 +698,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Personal mobile & location telemetry ingest hub")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8785)
+    parser.add_argument("--ingest-only-port", type=int, default=0, help="Optional second listener exposing only write-only mobile ingest (for public Tailscale Funnel)")
     parser.add_argument("--db", default="/var/lib/telem-hub/telem.sqlite")
     parser.add_argument("--token-file", default="/etc/telem-hub/token")
     parser.add_argument("--no-osm", action="store_true")
@@ -697,11 +712,20 @@ def main() -> int:
         return 2
 
     store = TelemHubStore(args.db, allow_osm=not args.no_osm)
-    srv = ThreadingHTTPServer((args.host, args.port), make_handler(store, token))
+    srv = ThreadingHTTPServer((args.host, args.port), make_handler(store, token, ingest_only=False))
     srv.daemon_threads = True
+
+    ingest_srv: ThreadingHTTPServer | None = None
+    if args.ingest_only_port and args.ingest_only_port > 0:
+        ingest_srv = ThreadingHTTPServer((args.host, args.ingest_only_port), make_handler(store, token, ingest_only=True))
+        ingest_srv.daemon_threads = True
+        threading.Thread(target=ingest_srv.serve_forever, daemon=True).start()
+        print(f"[telem-hub] write-only ingest listener on http://{args.host}:{args.ingest_only_port}", flush=True)
 
     def _stop(_sig, _frame):
         threading.Thread(target=srv.shutdown, daemon=True).start()
+        if ingest_srv is not None:
+            threading.Thread(target=ingest_srv.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
@@ -710,6 +734,8 @@ def main() -> int:
     try:
         srv.serve_forever()
     finally:
+        if ingest_srv is not None:
+            ingest_srv.server_close()
         store.close()
     return 0
 
