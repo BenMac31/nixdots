@@ -439,6 +439,7 @@ in
               (bind (key "M") (exec "toggle-monocle"))
             ]
             ++ lib.optional (config.telemetry.enable or false) (bind (key "SHIFT + M") (exec "telem-mark-menu"))
+            ++ lib.optional (config.meetingRecorder.enable or false) (bind (key "SHIFT + R") (exec "meeting-rec-menu"))
             ++ lib.optionals (config.focusGuard.enable or false) [
               (bind (key "SHIFT + F") (exec "focus-lock-menu"))
               (bind (key "CTRL + F") (exec "focus-lock pin 25"))

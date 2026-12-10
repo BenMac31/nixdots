@@ -379,7 +379,7 @@ def _parse_pactl_blocks(raw: str) -> list[dict[str, str]]:
 def read_media_state(pactl_bin: str, playerctl_bin: str) -> dict:
     mic_apps: set[str] = set()
     audio_apps: set[str] = set()
-    ignore_capture = {"cava", "easyeffects", "pavucontrol", "pw-top", "pipewire"}
+    ignore_capture = {"cava", "easyeffects", "pavucontrol", "pw-top", "pipewire", "meeting-recorder"}
 
     if pactl_bin:
         try:

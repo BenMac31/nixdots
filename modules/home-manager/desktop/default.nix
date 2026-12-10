@@ -18,11 +18,13 @@
     ./health-alerts.nix
     ./focus-guard
     ./telemetry
+    ./meeting-recorder
   ];
   config = lib.mkIf config.desktop.enable {
     healthAlerts.enable = lib.mkDefault true;
     focusGuard.enable = lib.mkDefault true;
     telemetry.enable = lib.mkDefault true;
+    meetingRecorder.enable = lib.mkDefault true;
     comms.enable = lib.mkDefault true;
     office.enable = lib.mkDefault true;
     media.enable = lib.mkDefault true;
