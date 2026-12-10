@@ -37,6 +37,7 @@
 
   const COMPOSE_IDLE_MS = 8000;
   const WAITING_IDLE_MS = 10000;
+  const WAITING_AWAY_MS = 180000;
   const READING_GRACE_MS = 25000;
   const TICK_MS = 1000;
   const MIN_DWELL_S = 0.5;
@@ -325,14 +326,16 @@
       return "reviewing";
     }
     const idleMs = now - state.lastInputAt;
-    if (ctx.thread_status === "running" && idleMs >= WAITING_IDLE_MS) {
-      return "waiting";
+    if (ctx.thread_status === "running") {
+      if (idleMs >= WAITING_AWAY_MS) {
+        return "away";
+      }
+      if (idleMs >= WAITING_IDLE_MS) {
+        return "waiting";
+      }
     }
     if (idleMs <= READING_GRACE_MS) {
       return "reading";
-    }
-    if (ctx.thread_status === "running") {
-      return "waiting";
     }
     // Dwelling on a completed/idle thread without input beyond grace becomes away.
     return "away";
@@ -392,7 +395,14 @@
   document.addEventListener("input", (ev) => {
     if (!isTargetInComposer(ev.target)) return;
     const len = composerLength();
-    // Composer cleared to 0 right after typing typically means prompt submission.
+    const inputType = typeof ev.inputType === "string" ? ev.inputType : "";
+    // Ignore explicit draft deletions/cuts/undos so clearing a draft is not logged as a submit.
+    if (inputType.startsWith("delete") || inputType === "historyUndo") {
+      if (len === 0) state.lastKnownComposerLen = 0;
+      onComposerActivity(false, false);
+      return;
+    }
+    // Composer cleared to 0 right after typing (non-delete) typically means prompt submission.
     if (state.cur === "composing" && state.lastKnownComposerLen > 0 && len === 0) {
       onComposerSubmit();
       return;
@@ -414,6 +424,7 @@
 
   let lastPointerSample = 0;
   document.addEventListener("pointermove", (ev) => {
+    if (!ev.isTrusted) return;
     const now = Date.now();
     if (now - lastPointerSample < 400) return;
     lastPointerSample = now;
@@ -429,10 +440,7 @@
   }, true);
 
   document.addEventListener("wheel", (ev) => {
-    onGeneralActivity(ev.target);
-  }, { capture: true, passive: true });
-
-  document.addEventListener("scroll", (ev) => {
+    if (!ev.isTrusted) return;
     onGeneralActivity(ev.target);
   }, { capture: true, passive: true });
 

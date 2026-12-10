@@ -1342,6 +1342,53 @@ def _state_at(intervals: list[tuple[float, float, dict]], t: float) -> dict | No
     return None
 
 
+_CHROMIUM_HINTS = ("brave", "chromium", "chrome", "vivaldi", "edge", "opera", "arc")
+_FIREFOX_HINTS = ("firefox", "librewolf", "zen", "waterfox", "floorp")
+
+
+def _browser_family(name: str) -> str:
+    n = name.lower()
+    if any(h in n for h in _CHROMIUM_HINTS):
+        return "chromium"
+    if any(h in n for h in _FIREFOX_HINTS):
+        return "firefox"
+    if "qutebrowser" in n:
+        return "qutebrowser"
+    return ""
+
+
+def _web_state_for_app(
+    app_l: str,
+    web_streams: list[tuple[str, str, list[tuple[float, float, dict]]]],
+    web_merged: list[tuple[float, float, dict]],
+    t: float,
+) -> dict | None:
+    """Resolve active web tab for a browser without cross-browser bucket clobbering."""
+    if not web_streams:
+        return None
+    app_fam = _browser_family(app_l)
+    if app_fam:
+        same_fam = [(bid, fam, stream) for bid, fam, stream in web_streams if fam == app_fam]
+        if same_fam:
+            specific_hints = [h for h in BROWSER_APP_HINTS if h in app_l]
+            ordered = sorted(
+                same_fam,
+                key=lambda item: (0 if any(h in item[0].lower() for h in specific_hints) else 1),
+            )
+            for _, _, stream in ordered:
+                st = _state_at(stream, t)
+                if st is not None:
+                    return st
+        # Fall back only to generic/unclassified web buckets (never an opposite browser family).
+        for _, fam, stream in web_streams:
+            if not fam:
+                st = _state_at(stream, t)
+                if st is not None:
+                    return st
+        return None
+    return _state_at(web_merged, t)
+
+
 def build_desktop_segments(
     aw: AWReader,
     start: datetime,
@@ -1379,7 +1426,15 @@ def build_desktop_segments(
 
     win_ivs = load_intervals(win_ids)
     afk_ivs = load_intervals(afk_ids)
-    web_ivs = load_intervals(web_ids)
+    web_ivs_by_bucket: list[tuple[str, str, list[tuple[float, float, dict]]]] = []
+    web_ivs: list[tuple[float, float, dict]] = []
+    for bid in web_ids:
+        b_ivs = load_intervals([bid])
+        b_meta = buckets.get(bid) if isinstance(buckets, dict) else None
+        b_client = str(b_meta.get("client") or "") if isinstance(b_meta, dict) else ""
+        web_ivs_by_bucket.append((bid, _browser_family(f"{bid} {b_client}"), b_ivs))
+        web_ivs.extend(b_ivs)
+    web_ivs.sort(key=lambda x: x[0])
     sess_ivs = load_intervals(sess_ids)
     media_ivs = load_intervals(media_ids)
     pomo_ivs = load_intervals(pomo_ids)
@@ -1427,6 +1482,7 @@ def build_desktop_segments(
     win_n = normalize_stream(win_ivs)
     afk_n = normalize_stream(afk_ivs)
     web_n = normalize_stream(web_ivs)
+    web_streams = [(bid, fam, normalize_stream(b_ivs)) for bid, fam, b_ivs in web_ivs_by_bucket]
     sess_n = normalize_stream(sess_ivs)
     media_n = normalize_stream(media_ivs)
     input_n = normalize_stream(input_ivs)
@@ -1478,7 +1534,8 @@ def build_desktop_segments(
                 media_only_sec += dur
                 title = str(media.get("media_title") or media.get("audio_apps") or "Media playback")
                 app = str(media.get("media_player") or media.get("audio_apps") or "media")
-                dom, clean_url = sanitize_url(web.get("url") if web else "", keep_raw_urls)
+                media_web = _web_state_for_app(app.lower(), web_streams, web_n, mid)
+                dom, clean_url = sanitize_url(media_web.get("url") if media_web else "", keep_raw_urls)
                 cat = classify_event(app, title, dom, cat_cfg)
                 if cat == "other":
                     cat = "media"
@@ -1513,6 +1570,9 @@ def build_desktop_segments(
         app_l = app.lower()
         is_browser = any(h in app_l for h in BROWSER_APP_HINTS)
         is_terminal = any(h in app_l for h in TERMINAL_APP_HINTS)
+
+        if is_browser:
+            web = _web_state_for_app(app_l, web_streams, web_n, mid)
 
         if web is not None and (is_browser or win is None):
             dom, clean_url = sanitize_url(str(web.get("url") or ""), keep_raw_urls)
@@ -2005,6 +2065,108 @@ def collect_local_git_commits(start: datetime, end: datetime) -> dict:
     }
 
 
+def _partition_cli_terminal_segments(
+    cli_sessions: list[dict],
+    term_segs_by_repo: dict[str, list[tuple[int, dict]]],
+    buffer_sec: float = 180.0,
+) -> tuple[dict[str, dict], dict[int, str]]:
+    """Partition repo terminal segments across CLI sessions without double-counting."""
+    sessions_by_repo: dict[str, list[dict]] = defaultdict(list)
+    for cs in cli_sessions:
+        sessions_by_repo[cs["repo"].lower()].append(cs)
+
+    term_by_uid: dict[str, dict] = {}
+    seg_uid_by_idx: dict[int, str] = {}
+
+    def _session_span(cs: dict) -> tuple[float | None, float | None]:
+        pts = cs.get("prompt_timestamps") or []
+        s0 = cs.get("first_ts")
+        if s0 is None and pts:
+            s0 = min(pts)
+        s1 = cs.get("last_ts")
+        if s1 is None and pts:
+            s1 = max(pts)
+        return s0, s1
+
+    def _narrow_by_fg(cands: list[dict], fg_cmd: str) -> list[dict]:
+        if len(cands) <= 1 or not fg_cmd:
+            return cands
+        fg_l = fg_cmd.lower()
+        if "claude" in fg_l:
+            n = [s for s in cands if s.get("source") == "claude-cli"]
+            if n:
+                return n
+        elif "codex" in fg_l:
+            n = [s for s in cands if s.get("source") == "codex-cli"]
+            if n:
+                return n
+        return cands
+
+    def _add_share(uid: str, seg: dict, weight: float) -> None:
+        rec = term_by_uid.setdefault(uid, {"comp": 0.0, "read": 0.0, "visits": 0, "last_end": 0.0})
+        share_dur = seg["dur"] * weight
+        if seg.get("cadence") == "typing":
+            rec["comp"] += share_dur
+        else:
+            rec["read"] += share_dur
+        if rec["last_end"] == 0.0 or seg["s"] - rec["last_end"] > 20.0:
+            rec["visits"] += 1
+        rec["last_end"] = max(rec["last_end"], seg["e"])
+
+    for rkey, repo_sessions in sessions_by_repo.items():
+        repo_segs = term_segs_by_repo.get(rkey)
+        if not repo_segs:
+            continue
+        if len(repo_sessions) == 1:
+            uid = repo_sessions[0]["unit_id"]
+            for seg_idx, seg in repo_segs:
+                _add_share(uid, seg, 1.0)
+                seg_uid_by_idx[seg_idx] = uid
+            continue
+
+        spans = [(cs, *_session_span(cs)) for cs in repo_sessions]
+        for seg_idx, seg in repo_segs:
+            seg_s, seg_e = seg["s"], seg["e"]
+            seg_mid = (seg_s + seg_e) / 2.0
+            fg_cmd = str(seg.get("fg_cmd") or "")
+
+            exact = [
+                cs for cs, s0, s1 in spans
+                if s0 is not None and s1 is not None and seg_e >= s0 and seg_s <= s1
+            ]
+            exact = _narrow_by_fg(exact, fg_cmd)
+            if exact:
+                targets = exact
+            else:
+                buffered = [
+                    (cs, s0, s1) for cs, s0, s1 in spans
+                    if s0 is not None and s1 is not None and seg_e >= s0 - buffer_sec and seg_s <= s1 + buffer_sec
+                ]
+                if buffered:
+                    narrowed_cs = _narrow_by_fg([c for c, _, _ in buffered], fg_cmd)
+                    narrowed_ids = {c["unit_id"] for c in narrowed_cs}
+                    buffered = [(c, s0, s1) for c, s0, s1 in buffered if c["unit_id"] in narrowed_ids]
+
+                    def _dist(s0: float, s1: float) -> float:
+                        if s0 <= seg_mid <= s1:
+                            return 0.0
+                        return min(abs(seg_mid - s0), abs(seg_mid - s1))
+
+                    min_d = min(_dist(s0, s1) for _, s0, s1 in buffered)
+                    targets = [c for c, s0, s1 in buffered if abs(_dist(s0, s1) - min_d) <= 1.0]
+                else:
+                    targets = _narrow_by_fg(repo_sessions, fg_cmd)
+
+            total_w = sum(max(1, int(cs.get("prompt_count") or 1)) for cs in targets)
+            primary = max(targets, key=lambda cs: (int(cs.get("prompt_count") or 1), cs["unit_id"]))
+            seg_uid_by_idx[seg_idx] = primary["unit_id"]
+            for cs in targets:
+                w = max(1, int(cs.get("prompt_count") or 1)) / total_w
+                _add_share(cs["unit_id"], seg, w)
+
+    return term_by_uid, seg_uid_by_idx
+
+
 def compute_audit(
     start: datetime,
     end: datetime,
@@ -2204,25 +2366,20 @@ def compute_audit(
             "timestamps": [],
         })
 
-    # Track terminal repos matched to standalone CLI sessions so we don't double-count.
+    # Partition terminal segments across standalone CLI sessions per repo so multiple
+    # sessions in the same repo never double-count terminal duration.
     cli_repos_active: set[str] = set()
-    term_time_by_repo: dict[str, dict] = defaultdict(lambda: {"comp": 0.0, "read": 0.0, "visits": 0, "last_end": 0.0})
+    term_segs_by_repo: dict[str, list[tuple[int, dict]]] = defaultdict(list)
     if has_aw_window:
-        for seg in desktop_raw["segments"]:
+        for seg_idx, seg in enumerate(desktop_raw["segments"]):
             if any(h in seg["app"].lower() for h in TERMINAL_APP_HINTS) and seg.get("git_repo"):
-                rkey = seg["git_repo"].lower()
-                rec = term_time_by_repo[rkey]
-                if seg.get("cadence") == "typing":
-                    rec["comp"] += seg["dur"]
-                else:
-                    rec["read"] += seg["dur"]
-                if rec["last_end"] == 0.0 or seg["s"] - rec["last_end"] > 20.0:
-                    rec["visits"] += 1
-                rec["last_end"] = seg["e"]
+                term_segs_by_repo[seg["git_repo"].lower()].append((seg_idx, seg))
+
+    term_time_by_uid, cli_seg_uid_by_idx = _partition_cli_terminal_segments(cli_sessions, term_segs_by_repo)
 
     for cs in cli_sessions:
         rkey = cs["repo"].lower()
-        trec = term_time_by_repo.get(rkey)
+        trec = term_time_by_uid.get(cs["unit_id"])
         if trec is not None and (trec["comp"] + trec["read"]) > 0:
             comp_s = trec["comp"]
             read_s = trec["read"]
@@ -2264,7 +2421,7 @@ def compute_audit(
     browser_chrome_ignored_sec = 0.0
     cli_repo_to_uid: dict[str, str] = {cs["repo"].lower(): cs["unit_id"] for cs in cli_sessions}
     if has_aw_window:
-        for seg in desktop_raw["segments"]:
+        for seg_idx, seg in enumerate(desktop_raw["segments"]):
             app_l = seg["app"].lower()
             if "t3code" in app_l:
                 continue
@@ -2275,7 +2432,7 @@ def compute_audit(
                 rkey = seg["git_repo"].lower()
                 if rkey in cli_repos_active:
                     # Attribute timeline visit to CLI session without double-counting duration.
-                    cuid = cli_repo_to_uid.get(rkey)
+                    cuid = cli_seg_uid_by_idx.get(seg_idx) or cli_repo_to_uid.get(rkey)
                     if cuid:
                         chrono_events.append((seg["s"], seg["e"], cuid, seg.get("cadence") or "active"))
                     continue
@@ -2481,7 +2638,7 @@ def compute_audit(
     for m_ts, _, _, _ in (t3.get("_internal", {}).get("human_msgs") or []):
         all_activity_times.append(m_ts)
     if has_aw_window:
-        for seg in desktop_raw["segments"]:
+        for seg_idx, seg in enumerate(desktop_raw["segments"]):
             all_activity_times.append(seg["s"])
             all_activity_times.append(seg["e"])
             if _is_ignored_web_or_chrome(seg["app"], seg["domain"], seg.get("url", ""), seg["title"]):
@@ -2497,7 +2654,7 @@ def compute_audit(
                         break
             elif any(h in app_l for h in TERMINAL_APP_HINTS) and seg.get("git_repo"):
                 rkey = seg["git_repo"].lower()
-                cuid = cli_repo_to_uid.get(rkey)
+                cuid = cli_seg_uid_by_idx.get(seg_idx) or cli_repo_to_uid.get(rkey)
                 if cuid and cuid in unit_bucket:
                     seg_bucket = unit_bucket[cuid]
                 else:
