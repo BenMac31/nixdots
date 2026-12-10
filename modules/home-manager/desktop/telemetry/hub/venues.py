@@ -687,7 +687,7 @@ def recompute_segments(
                 "pings": cl,
             })
 
-    # Merge consecutive 'move' blocks and collapse tiny (<2 min, <120m) GPS glitches between the same venue.
+    # Merge consecutive 'move' blocks and collapse adjacent stays at the same venue or same Wi-Fi BSSID.
     collapsed: list[dict[str, Any]] = []
     for item in raw_items:
         if item["kind"] == "move" and collapsed and collapsed[-1]["kind"] == "move":
@@ -697,15 +697,25 @@ def recompute_segments(
             item["kind"] == "venue"
             and collapsed
             and collapsed[-1]["kind"] == "venue"
-            and collapsed[-1]["place_name"] == item["place_name"]
+            and (
+                collapsed[-1]["place_name"] == item["place_name"]
+                or (collapsed[-1]["wifi_bssid"] and collapsed[-1]["wifi_bssid"] == item["wifi_bssid"])
+            )
             and (item["start_ts"] - collapsed[-1]["end_ts"]) <= max_stationary_bridge_sec
         ):
             collapsed[-1]["end_ts"] = item["end_ts"]
             collapsed[-1]["pings"].extend(item["pings"])
+            # Upgrade Wi-Fi-only label to resolved GPS/OSM place name when GPS arrives on the same BSSID.
+            if collapsed[-1]["lat"] is None and item["lat"] is not None:
+                collapsed[-1]["lat"] = item["lat"]
+                collapsed[-1]["lon"] = item["lon"]
+                collapsed[-1]["place_id"] = item["place_id"]
+                collapsed[-1]["place_name"] = item["place_name"]
+                collapsed[-1]["venue_type"] = item["venue_type"]
         else:
             collapsed.append(item)
 
-    # Collapse venue A -> brief glitch move (<120s and <120m) -> venue A into continuous venue A.
+    # Collapse venue A -> brief or zero-distance glitch move -> venue A into continuous venue A.
     cleaned: list[dict[str, Any]] = []
     i = 0
     while i < len(collapsed):
@@ -714,21 +724,30 @@ def recompute_segments(
             and collapsed[i]["kind"] == "venue"
             and collapsed[i + 1]["kind"] == "move"
             and collapsed[i + 2]["kind"] == "venue"
-            and collapsed[i]["place_name"] == collapsed[i + 2]["place_name"]
+            and (
+                collapsed[i]["place_name"] == collapsed[i + 2]["place_name"]
+                or (collapsed[i]["wifi_bssid"] and collapsed[i]["wifi_bssid"] == collapsed[i + 2]["wifi_bssid"])
+            )
         ):
             mv = collapsed[i + 1]
             mv_dur = collapsed[i + 2]["start_ts"] - collapsed[i]["end_ts"]
-            vlat = collapsed[i]["lat"]
-            vlon = collapsed[i]["lon"]
+            vlat = collapsed[i]["lat"] if collapsed[i]["lat"] is not None else collapsed[i + 2]["lat"]
+            vlon = collapsed[i]["lon"] if collapsed[i]["lon"] is not None else collapsed[i + 2]["lon"]
             max_excursion = 0.0
             if vlat is not None and vlon is not None:
                 for mp in mv["pings"]:
                     if mp["lat"] is not None and mp["lon"] is not None:
                         max_excursion = max(max_excursion, haversine_m(vlat, vlon, mp["lat"], mp["lon"]))
-            if mv_dur < 180.0 and max_excursion < 150.0:
+            if (mv_dur < 180.0 and max_excursion < 150.0) or max_excursion < 80.0:
                 merged = dict(collapsed[i])
                 merged["end_ts"] = collapsed[i + 2]["end_ts"]
                 merged["pings"] = list(collapsed[i]["pings"]) + list(mv["pings"]) + list(collapsed[i + 2]["pings"])
+                if merged["lat"] is None and collapsed[i + 2]["lat"] is not None:
+                    merged["lat"] = collapsed[i + 2]["lat"]
+                    merged["lon"] = collapsed[i + 2]["lon"]
+                    merged["place_id"] = collapsed[i + 2]["place_id"]
+                    merged["place_name"] = collapsed[i + 2]["place_name"]
+                    merged["venue_type"] = collapsed[i + 2]["venue_type"]
                 collapsed[i + 2] = merged
                 i += 2
                 continue
@@ -818,8 +837,8 @@ def recompute_segments(
                 if b["speed"] is not None and 0 < b["speed"] <= 60.0:
                     max_spd = max(max_spd, b["speed"])
 
-            # Skip tiny unanchored noise moves (<120m and <2m).
-            if dist_m < 120.0 and dur < 120.0:
+            # Skip stationary/zero-distance noise moves (<120m and either short or same-venue).
+            if dist_m < 120.0 and (dur < 120.0 or (prev_v is not None and next_v is not None and prev_v["place_name"] == next_v["place_name"])):
                 continue
 
             avg_spd = dist_m / dur if dur > 0 else 0.0

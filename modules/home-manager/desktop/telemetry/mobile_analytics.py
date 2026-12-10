@@ -28,8 +28,12 @@ ANDROID_PACKAGE_CATEGORIES = {
     "drift": (
         "com.twitter.android",
         "com.google.android.youtube",
+        "com.github.libretube",
+        "org.schabi.newpipe",
         "com.instagram.android",
         "com.reddit.frontpage",
+        "app.vger.voyager",
+        "ani.dantotsu",
         "com.zhiliaoapp.musically",
         "tv.twitch.android.app",
         "com.facebook.katana",
@@ -51,6 +55,8 @@ ANDROID_PACKAGE_CATEGORIES = {
         "com.discord",
         "com.aliucord",
         "org.thoughtcrime.securesms",
+        "im.molly.app",
+        "com.cheogram.android",
         "org.telegram.messenger",
         "com.whatsapp",
         "ch.protonmail.android",
@@ -58,6 +64,8 @@ ANDROID_PACKAGE_CATEGORIES = {
         "com.google.android.calendar",
         "com.linkedin.android",
         "com.graphide.commshub",
+        "com.graphide.grail",
+        "com.android.messaging",
         "com.google.android.apps.messaging",
         "com.android.dialer",
         "com.google.android.dialer",
@@ -72,10 +80,17 @@ ANDROID_PACKAGE_CATEGORIES = {
         "com.github.android",
         "com.termux",
         "com.linear.app",
+    ),
+    "infra-overhead": (
+        "com.ben.telem",
+        "net.typeblog.shelter",
         "com.tailscale.ipn",
+        "net.mullvad.mullvadvpn",
+        "com.looker.droidify",
     ),
     "research": (
         "org.mozilla.firefox",
+        "org.ironfoxoss.ironfox",
         "com.brave.browser",
         "com.android.chrome",
         "app.vanadium.browser",
@@ -420,7 +435,7 @@ def compute_venue_analytics(
             ov = _overlap(st, en, float(ds["s"]), float(ds["e"]))
             if ov <= 0:
                 continue
-            cat = str(ds.get("cat") or "other")
+            cat = str(ds.get("category") or ds.get("cat") or "other")
             seg_desk_sec += ov
             vs["desktop_active_sec"] += ov
             if cat in prod_cats:
