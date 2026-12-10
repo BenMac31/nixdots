@@ -59,5 +59,27 @@ in
     # Bridge must keep running after `connect.py proton` pairs it, or IMAP sync
     # dies the moment that CLI session exits.
     services.protonmail-bridge.enable = true;
+
+    # Auto-spawn T3 Code prep sessions for todos Dan sends Ben on xiaserver/checkin
+    # and sync prepping -> ready status every minute.
+    systemd.user.services.graphide-todo-prep = {
+      Unit.Description = "Auto-prep incoming founder todos in T3 Code";
+      Service = {
+        Type = "oneshot";
+        ExecStart = "${config.home.homeDirectory}/.local/bin/todo watch-tick";
+        Environment = [
+          "PATH=${config.home.profileDirectory}/bin:/run/current-system/sw/bin:${config.home.homeDirectory}/.local/bin"
+        ];
+      };
+    };
+    systemd.user.timers.graphide-todo-prep = {
+      Unit.Description = "Poll xiaserver/checkin todos for T3 Code auto-prep";
+      Timer = {
+        OnBootSec = "30s";
+        OnUnitActiveSec = "60s";
+        Unit = "graphide-todo-prep.service";
+      };
+      Install.WantedBy = [ "timers.target" ];
+    };
   };
 }

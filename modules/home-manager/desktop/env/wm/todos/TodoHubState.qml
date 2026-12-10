@@ -26,7 +26,7 @@ QtObject {
         loader.command = args;
         loader.running = true;
         if (syncFirst && !syncer.running) {
-            syncer.command = [todoBin, "sync-status", "--json"];
+            syncer.command = [todoBin, "watch-tick", "--json"];
             syncer.running = true;
         }
     }
@@ -134,8 +134,8 @@ QtObject {
                         root.statusMessage = "";
                     } else {
                         if (mutator.actionKind === "add") {
-                            const hasT3 = Boolean(data.t3ThreadUrl);
-                            const sentDan = data.ownerFounder === "dan";
+                            const hasT3 = Boolean(data.t3_thread_url);
+                            const sentDan = data.owner === "dan";
                             root.statusMessage = sentDan
                                 ? "Sent to Dan on xiaserver/checkin."
                                 : (hasT3 ? "Created + T3 Code session prepping." : "Task saved.");

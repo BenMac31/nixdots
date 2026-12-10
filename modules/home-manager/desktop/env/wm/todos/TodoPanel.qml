@@ -29,12 +29,12 @@ ColumnLayout {
     }
 
     function t3Badge(todo) {
-        const s = todo.t3Status || "";
+        const s = todo.t3_status || "";
         if (s === "ready") return "T3 Ready";
         if (s === "prepping" || s === "pending") return "Prepping...";
         if (s === "working") return "Working";
         if (s === "failed") return "T3 Failed";
-        return todo.t3ThreadUrl ? "Open T3" : "Start T3";
+        return todo.t3_thread_url ? "Open T3" : "Start T3";
     }
 
     Keys.onEscapePressed: Desktop.closeLauncher()
@@ -55,7 +55,7 @@ ColumnLayout {
         Layout.fillWidth: true
         implicitHeight: 42
         maximumLength: 300
-        placeholderText: "New task... (@dan, @draft, @2pm 45m, !p0, #project)"
+        placeholderText: "New task... (@dan, @draft, @2pm 45m, !p0, #personal)"
         color: Theme.text
         placeholderTextColor: Theme.muted
         font { family: Theme.serif; weight: Theme.weight; pixelSize: 16 }
@@ -185,7 +185,7 @@ ColumnLayout {
                     implicitHeight: rowCol.implicitHeight + 16
                     color: Theme.sunken
                     border.width: 1
-                    border.color: modelData.t3Status === "ready" ? Theme.accent : Theme.rule
+                    border.color: modelData.t3_status === "ready" ? Theme.accent : Theme.rule
 
                     ColumnLayout {
                         id: rowCol
@@ -209,12 +209,17 @@ ColumnLayout {
                                 elide: Text.ElideRight
                             }
                             Caption {
-                                visible: Boolean(modelData.ownerFounder)
-                                text: "@" + modelData.ownerFounder
+                                visible: Boolean(modelData.created_by && modelData.created_by !== modelData.owner)
+                                text: "from " + modelData.created_by
+                                color: Theme.accent
                             }
                             Caption {
-                                visible: Boolean(modelData.dueAt)
-                                text: panel.formatDue(modelData.dueAt)
+                                visible: Boolean(modelData.owner)
+                                text: "@" + modelData.owner
+                            }
+                            Caption {
+                                visible: Boolean(modelData.due_at)
+                                text: panel.formatDue(modelData.due_at)
                             }
                         }
 
@@ -224,23 +229,23 @@ ColumnLayout {
 
                             Caption {
                                 Layout.fillWidth: true
-                                text: modelData.t3Summary
-                                    ? modelData.t3Summary
+                                text: modelData.t3_summary
+                                    ? modelData.t3_summary
                                     : (modelData.project ? ("#" + modelData.project) : "")
                                 elide: Text.ElideRight
                                 visible: text !== ""
                             }
                             Item {
                                 Layout.fillWidth: true
-                                visible: !modelData.t3Summary && !modelData.project
+                                visible: !modelData.t3_summary && !modelData.project
                             }
                             Action {
                                 text: panel.t3Badge(modelData)
-                                active: modelData.t3Status === "ready"
+                                active: modelData.t3_status === "ready"
                                 onClicked: TodoHubState.openSession(modelData.id)
                             }
                             Action {
-                                visible: modelData.ownerFounder !== "dan"
+                                visible: modelData.owner !== "dan"
                                 text: "-> Dan"
                                 enabled: !TodoHubState.busy
                                 onClicked: TodoHubState.assignDan(modelData.id)
