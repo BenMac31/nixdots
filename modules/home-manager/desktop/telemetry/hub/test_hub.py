@@ -23,7 +23,7 @@ class TestVenuesAndServer(unittest.TestCase):
         self.db_path = Path(self.tmp.name) / "telem.sqlite"
         self.store = server.TelemHubStore(self.db_path, allow_osm=False)
         self.token = "test-secret-token-123"
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(self.store, self.token, None))
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(self.store, self.token))
         self.port = self.httpd.server_address[1]
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()

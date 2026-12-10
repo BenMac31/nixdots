@@ -10,7 +10,6 @@ Ingests:
 Serves:
 - Incremental cursor sync (/api/v1/sync) for nixUltra enricher -> local aw-server-rust
 - Place management (/api/v1/places) with retroactive venue re-labeling
-- APK download (/apk/telem-mobile.apk) for zero-USB installs in Personal + Work profiles
 """
 
 from __future__ import annotations
@@ -548,7 +547,7 @@ def _check_auth(headers: Any, query: dict[str, list[str]], expected_token: str, 
     return False
 
 
-def make_handler(store: TelemHubStore, token: str, apk_path: Path | None):
+def make_handler(store: TelemHubStore, token: str):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
             sys.stderr.write(f"[telem-hub] {self.address_string()} {fmt % args}\n")
@@ -573,68 +572,10 @@ def make_handler(store: TelemHubStore, token: str, apk_path: Path | None):
                 raise ValueError("JSON body must be an object")
             return parsed
 
-        def do_HEAD(self) -> None:
-            parsed = urllib.parse.urlsplit(self.path)
-            path = parsed.path.rstrip("/") or "/"
-            qs = urllib.parse.parse_qs(parsed.query)
-            if path == "/apk/telem-mobile.apk":
-                if not _check_auth(self.headers, qs, token, allow_query_token=True):
-                    self.send_response(401)
-                    self.end_headers()
-                    return
-                if apk_path is None or not apk_path.exists():
-                    self.send_response(404)
-                    self.end_headers()
-                    return
-                self.send_response(200)
-                self.send_header("Content-Type", "application/vnd.android.package-archive")
-                self.send_header("Content-Disposition", 'attachment; filename="telem-mobile.apk"')
-                self.send_header("Content-Length", str(apk_path.stat().st_size))
-                self.end_headers()
-                return
-            self.send_response(404)
-            self.end_headers()
-
         def do_GET(self) -> None:
             parsed = urllib.parse.urlsplit(self.path)
             path = parsed.path.rstrip("/") or "/"
             qs = urllib.parse.parse_qs(parsed.query)
-
-            # Authenticated APK download helper so Pixel 7 can install over Tailscale without USB.
-            if path in ("/apk", "/apk/telem-mobile.apk"):
-                if not _check_auth(self.headers, qs, token, allow_query_token=True):
-                    self._send_json(401, {"error": "unauthorized"})
-                    return
-                if apk_path is None or not apk_path.exists():
-                    self._send_json(404, {"error": "apk_not_built_yet"})
-                    return
-                if path == "/apk":
-                    qtok = (qs.get("token") or [""])[0]
-                    dl = f"/apk/telem-mobile.apk?token={urllib.parse.quote(qtok)}" if qtok else "/apk/telem-mobile.apk"
-                    html = (
-                        "<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
-                        "<title>Telem Mobile APK</title>"
-                        "<style>body{font-family:system-ui;background:#0f1117;color:#e6edf3;padding:24px;max-width:480px;margin:auto;}"
-                        "a.btn{display:inline-block;background:#3b82f6;color:#fff;padding:14px 22px;border-radius:10px;text-decoration:none;font-weight:600;margin-top:12px;}</style>"
-                        f"</head><body><h2>Telem Mobile APK</h2><p>Size: {apk_path.stat().st_size // 1024} KB</p>"
-                        f"<a class='btn' href='{dl}'>Download telem-mobile.apk</a>"
-                        "<p style='opacity:.75;margin-top:18px;font-size:14px'>Install in both your Personal and Work profiles. "
-                        "Enable Usage + Location in Personal, and Usage only in Work.</p></body></html>"
-                    ).encode("utf-8")
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/html; charset=utf-8")
-                    self.send_header("Content-Length", str(len(html)))
-                    self.end_headers()
-                    self.wfile.write(html)
-                    return
-                data = apk_path.read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/vnd.android.package-archive")
-                self.send_header("Content-Disposition", 'attachment; filename="telem-mobile.apk"')
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-                return
 
             if not _check_auth(self.headers, qs, token, allow_query_token=False):
                 self._send_json(401, {"error": "unauthorized"})
@@ -745,7 +686,6 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=8785)
     parser.add_argument("--db", default="/var/lib/telem-hub/telem.sqlite")
     parser.add_argument("--token-file", default="/etc/telem-hub/token")
-    parser.add_argument("--apk-path", default="/var/lib/telem-hub/telem-mobile.apk")
     parser.add_argument("--no-osm", action="store_true")
     args = parser.parse_args()
 
@@ -757,8 +697,7 @@ def main() -> int:
         return 2
 
     store = TelemHubStore(args.db, allow_osm=not args.no_osm)
-    apk_path = Path(args.apk_path) if args.apk_path else None
-    srv = ThreadingHTTPServer((args.host, args.port), make_handler(store, token, apk_path))
+    srv = ThreadingHTTPServer((args.host, args.port), make_handler(store, token))
     srv.daemon_threads = True
 
     def _stop(_sig, _frame):

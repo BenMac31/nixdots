@@ -6,23 +6,13 @@ Single zero-GMS Kotlin APK for Android (works on both GrapheneOS and stock Pixel
 - **Offline SQLite spooling** so paused Work Profile or offline flights never lose events
 - **Quick markers** (`meds`, `caffeine`, `cafe`, `walk`) synced into `aw-watcher-markers`
 
-## Install in both Personal and Work profiles
+## Install via XiaServer F-Droid repo
 
-### Option A: Zero-USB Tailscale browser download
-1. Print your authenticated download link on `nixUltra`:
-   ```bash
-   echo "https://ben-comms-hub.prairiedog-galaxy.ts.net:8785/apk?token=$(cat ~/.config/telemetry/hub-token)"
-   ```
-2. Open that URL in your **Personal** browser and install `telem-mobile.apk`.
-3. Open that URL in your **Work** browser (or clone the app into Work via Shelter/Insular) and install `telem-mobile.apk`.
+The signed release APK is published to your existing private F-Droid repository on XiaServer:
+`https://xiaserver.prairiedog-galaxy.ts.net:8792/repo`
 
-### Option B: ADB
-```bash
-# Personal profile (user 0)
-adb install -r --user 0 ~/.local/share/telemetry/telem-mobile.apk
-# Work profile (find user id with `adb shell pm list users`, usually 10)
-adb install -r --user 10 ~/.local/share/telemetry/telem-mobile.apk
-```
+1. **Personal profile:** Open Droid-ify / F-Droid, refresh the **Graphide private** repo, search for **Telem** (`com.ben.telem`), and install.
+2. **Work profile:** Either install **Telem** from Droid-ify / F-Droid inside your Work profile (using the same `xiaserver:8792/repo` entry) or clone it into your Work profile via Shelter/Insular.
 
 ## Setup per profile
 
@@ -40,6 +30,16 @@ adb install -r --user 10 ~/.local/share/telemetry/telem-mobile.apk
    - Keep **App Usage** ON and **GPS, Wi-Fi Venue & Commute** OFF (Personal profile already captures physical location).
    - Tap **Grant** on Usage Access and Unrestricted Battery.
    - Tap **Save & Test**, then **Sync Now**.
+
+## Publishing updates
+
+Run from `nixUltra` (compiles a signed release APK on `ben-comms-hub` with the persistent release keystore and publishes via `grail-fdroid-publish` on `xiaserver`):
+
+```bash
+./build-and-publish.sh
+```
+
+The release signing keystore lives at `/etc/telem-hub/android-signing/telem-release.jks` on `ben-comms-hub` with a `0600` backup in `~/.config/telemetry/android-signing/` so F-Droid updates always upgrade in place.
 
 ## Fallback: OwnTracks HTTP mode
 

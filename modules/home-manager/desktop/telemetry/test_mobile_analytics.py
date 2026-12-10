@@ -32,7 +32,7 @@ class TestMobileAnalyticsEndToEnd(unittest.TestCase):
         self.token_file.write_text(self.token, encoding="utf-8")
 
         self.store = hub_server.TelemHubStore(self.hub_db, allow_osm=False)
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), hub_server.make_handler(self.store, self.token, None))
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), hub_server.make_handler(self.store, self.token))
         self.port = self.httpd.server_address[1]
         self.hub_url = f"http://127.0.0.1:{self.port}"
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)

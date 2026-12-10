@@ -11,13 +11,32 @@ android {
         applicationId = "com.ben.telem"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = (System.getenv("TELEM_VERSION_CODE") ?: "1").toInt()
+        versionName = System.getenv("TELEM_VERSION_NAME") ?: "1.0.0"
+    }
+
+    val ksPath = System.getenv("TELEM_KEYSTORE_PATH")
+    val ksPass = System.getenv("TELEM_KEYSTORE_PASSWORD")
+    val keyAlias = System.getenv("TELEM_KEY_ALIAS") ?: "telem"
+    val keyPass = System.getenv("TELEM_KEY_PASSWORD") ?: ksPass
+
+    signingConfigs {
+        if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                this.keyAlias = keyAlias
+                keyPassword = keyPass
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

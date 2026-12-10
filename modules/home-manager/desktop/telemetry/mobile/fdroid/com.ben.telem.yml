@@ -1,0 +1,13 @@
+Categories:
+- Time
+- System
+Name: Telem
+Summary: Personal dual-profile mobile, venue, and commute telemetry
+Description: |-
+  Personal telemetry collector for Android across both Personal and Work profiles.
+  Zero Google Play Services dependencies; works on GrapheneOS and stock Android.
+
+  Tracks exact app foreground usage and screen unlocks via UsageStatsManager,
+  adaptive low-battery GPS and Wi-Fi SSID/BSSID venue/commute tracking, and
+  quick personal markers, spooling offline in SQLite and syncing over Tailscale
+  to ben-comms-hub.
