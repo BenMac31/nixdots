@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Post-Meeting Review Board</title>
+<style>
+  :root {
+    --bg: #f6f3ec;
+    --surface: #fcfaf5;
+    --surface-2: #efeae0;
+    --ink: #1e2324;
+    --muted: #626b6e;
+    --border: #dcd5c7;
+    --accent: #0f766e;
+    --accent-hover: #0d5f59;
+    --accent-soft: #e0f2ef;
+    --danger: #b42318;
+    --warn: #b45309;
+    --ok: #15803d;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  .layout {
+    display: grid;
+    grid-template-columns: 300px 1fr;
+    min-height: 100vh;
+  }
+  .sidebar {
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    padding: 18px 14px;
+    overflow-y: auto;
+  }
+  .brand {
+    font-family: "EB Garamond", Georgia, serif;
+    font-size: 22px;
+    font-weight: 600;
+    margin: 0 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .badge {
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .badge.pending { background: #fef3c7; color: var(--warn); }
+  .badge.done { background: #dcfce7; color: var(--ok); }
+  .sec-label {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin: 16px 6px 8px;
+  }
+  .m-item {
+    padding: 10px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+    border: 1px solid transparent;
+    margin-bottom: 4px;
+  }
+  .m-item:hover { background: var(--surface-2); }
+  .m-item.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+  }
+  .m-title {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .m-meta {
+    font-size: 12px;
+    color: var(--muted);
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    margin-top: 2px;
+  }
+  .main {
+    padding: 28px 36px;
+    max-width: 960px;
+  }
+  .empty {
+    color: var(--muted);
+    margin-top: 80px;
+    text-align: center;
+  }
+  .title-input {
+    width: 100%;
+    font-family: "EB Garamond", Georgia, serif;
+    font-size: 30px;
+    font-weight: 600;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 4px 8px;
+    margin-left: -8px;
+    color: var(--ink);
+  }
+  .title-input:focus {
+    outline: none;
+    background: var(--surface);
+    border-color: var(--border);
+  }
+  .meta-bar {
+    color: var(--muted);
+    font-size: 13px;
+    margin: 4px 0 20px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 18px;
+    margin-bottom: 16px;
+  }
+  .card h3 {
+    margin: 0 0 10px;
+    font-size: 13px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+  }
+  .pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .pill {
+    padding: 6px 14px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    cursor: pointer;
+    font-weight: 500;
+    color: var(--ink);
+  }
+  .pill.active {
+    background: var(--accent);
+    color: #fff;
+    border-color: var(--accent);
+  }
+  .dest-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--surface-2);
+  }
+  .dest-row:last-child { border-bottom: none; }
+  .dest-row input[type="checkbox"] { margin-top: 4px; accent-color: var(--accent); }
+  .dest-body { flex: 1; }
+  .dest-title { font-weight: 600; }
+  .dest-sub { font-size: 12px; color: var(--muted); }
+  .crm-controls {
+    display: grid;
+    grid-template-columns: 1fr 160px;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  input[type="text"], select, textarea {
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: #fff;
+    color: var(--ink);
+    font: inherit;
+  }
+  textarea { resize: vertical; min-height: 76px; }
+  .ai-row {
+    display: grid;
+    grid-template-columns: 22px 110px 1fr 74px;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 8px;
+  }
+  .actions {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    margin-top: 18px;
+    position: sticky;
+    bottom: 16px;
+    background: var(--surface);
+    padding: 12px 16px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    box-shadow: 0 6px 20px rgba(0,0,0,0.06);
+  }
+  .btn {
+    padding: 9px 16px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--ink);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  .btn.primary:hover { background: var(--accent-hover); }
+  .btn.danger {
+    color: var(--danger);
+    background: transparent;
+    border-color: transparent;
+    margin-left: auto;
+  }
+  .btn:disabled { opacity: 0.55; cursor: wait; }
+  .status-banner {
+    padding: 10px 14px;
+    border-radius: 8px;
+    margin-bottom: 16px;
+    font-size: 13px;
+  }
+  .status-banner.ok { background: #dcfce7; color: #14532d; }
+  .status-banner.err { background: #fee2e2; color: #7f1d1d; }
+  details summary { cursor: pointer; font-weight: 600; color: var(--muted); }
+  pre.transcript {
+    white-space: pre-wrap;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    background: var(--bg);
+    padding: 12px;
+    border-radius: 8px;
+    max-height: 360px;
+    overflow-y: auto;
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand">
+      <span>Meetings</span>
+      <span id="pendingCount" class="badge pending">0 pending</span>
+    </div>
+    <div class="sec-label">Needs Review</div>
+    <div id="pendingList"></div>
+    <div class="sec-label">Reviewed</div>
+    <div id="reviewedList"></div>
+  </aside>
+  <main class="main" id="main">
+    <div class="empty">Select a meeting from the left to classify and route it.</div>
+  </main>
+</div>
+
+<script>
+const CALL_TYPES = [
+  { id: "sales", label: "Sales" },
+  { id: "customer", label: "Customer" },
+  { id: "investor", label: "Investor" },
+  { id: "internal", label: "Internal" },
+  { id: "other", label: "Other" },
+];
+const CRM_STAGES = [
+  { id: "", label: "(keep stage)" },
+  { id: "prospect", label: "Discovery (prospect)" },
+  { id: "pilot", label: "Proposal / Pilot" },
+  { id: "negotiation", label: "Negotiation" },
+  { id: "active", label: "Closed-Won (active)" },
+  { id: "churned", label: "Closed-Lost (churned)" },
+];
+
+let meetings = [];
+let current = null;
+let crmCustomers = [];
+let crmLoaded = false;
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...opts,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+function fmtDur(sec) {
+  sec = Math.max(0, Math.round(sec || 0));
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return `${m}m ${String(s).padStart(2, "0")}s`;
+}
+
+function esc(s) {
+  return String(s || "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
+}
+
+function defaultDestinations(callType) {
+  return {
+    comms_hub: true,
+    yc_sales_feedback: callType === "sales",
+    yc_sales_crm: callType === "sales" || callType === "customer",
+    yc_pitch_feedback: callType === "investor",
+  };
+}
+
+async function loadMeetings(selectId = null) {
+  const res = await api("/api/meetings");
+  meetings = res.meetings || [];
+  renderSidebar();
+  const params = new URLSearchParams(location.search);
+  const target = selectId || params.get("meeting") || (meetings.find(m => m.status === "pending_review") || meetings[0] || {}).id;
+  if (target) await selectMeeting(target);
+}
+
+function renderSidebar() {
+  const pending = meetings.filter(m => m.status === "pending_review");
+  const rest = meetings.filter(m => m.status !== "pending_review");
+  document.getElementById("pendingCount").textContent = `${pending.length} pending`;
+
+  const renderGroup = (list) => list.length ? list.map(m => `
+    <div class="m-item ${current && current.meta.id === m.id ? "active" : ""}" onclick="selectMeeting('${esc(m.id)}')">
+      <div class="m-title">${esc(m.title || m.id)}</div>
+      <div class="m-meta">
+        <span>${esc(m.started_pt || "")}</span>
+        <span>${fmtDur(m.duration_seconds)}</span>
+        ${m.call_type ? `<span class="badge">${esc(m.call_type)}</span>` : ""}
+      </div>
+    </div>
+  `).join("") : `<div style="color:var(--muted);font-size:12px;padding:4px 8px;">None</div>`;
+
+  document.getElementById("pendingList").innerHTML = renderGroup(pending);
+  document.getElementById("reviewedList").innerHTML = renderGroup(rest);
+}
+
+async function loadCrmCustomers() {
+  if (crmLoaded) return;
+  crmLoaded = true;
+  try {
+    const res = await api("/api/yc/customers");
+    crmCustomers = res.customers || [];
+  } catch (e) {
+    crmCustomers = [];
+  }
+}
+
+async function selectMeeting(id) {
+  current = await api(`/api/meetings/${encodeURIComponent(id)}`);
+  history.replaceState(null, "", `?meeting=${encodeURIComponent(id)}`);
+  renderSidebar();
+  await loadCrmCustomers();
+  renderMain();
+}
+
+function setCallType(ct) {
+  if (!current) return;
+  current.meta.call_type = ct;
+  const defs = defaultDestinations(ct);
+  document.getElementById("dest_comms_hub").checked = defs.comms_hub;
+  document.getElementById("dest_yc_sales_feedback").checked = defs.yc_sales_feedback;
+  document.getElementById("dest_yc_sales_crm").checked = defs.yc_sales_crm;
+  document.getElementById("dest_yc_pitch_feedback").checked = defs.yc_pitch_feedback;
+  document.querySelectorAll(".pill").forEach(el => {
+    el.classList.toggle("active", el.dataset.ct === ct);
+  });
+}
+
+function renderMain(banner = null) {
+  const m = current.meta;
+  const n = current.notes || {};
+  const callType = m.call_type || n.call_type || "other";
+  const defs = defaultDestinations(callType);
+  const synced = m.sync_results || {};
+  const items = (n.action_items || []).map((a, idx) => ({ ...a, _idx: idx, _checked: true }));
+  const companyGuess = m.company_name || n.company_name || "";
+
+  const matchedCrm = crmCustomers.find(c =>
+    companyGuess && (c.customer_name || "").toLowerCase().includes(companyGuess.toLowerCase())
+  );
+
+  const bannerHtml = banner ? `<div class="status-banner ${banner.kind}">${esc(banner.text)}</div>` : "";
+
+  document.getElementById("main").innerHTML = `
+    ${bannerHtml}
+    <input id="f_title" class="title-input" value="${esc(m.title || n.title || m.id)}" />
+    <div class="meta-bar">
+      <span>${esc(m.started_pt || "")}</span>
+      <span>Duration: ${fmtDur(m.duration_seconds)}</span>
+      <span>Platform: ${esc(m.platform || "manual")}</span>
+      <span>Status: <b>${esc(m.status || "unknown")}</b></span>
+      ${(m.attendees && m.attendees.length) ? `<span>Attendees: ${esc(m.attendees.join(", "))}</span>` : ""}
+    </div>
+
+    <div class="card">
+      <h3>1. Classify Call</h3>
+      <div class="pills">
+        ${CALL_TYPES.map(ct => `
+          <button type="button" class="pill ${callType === ct.id ? "active" : ""}" data-ct="${ct.id}" onclick="setCallType('${ct.id}')">${ct.label}</button>
+        `).join("")}
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>2. Where Should This Go?</h3>
+      <div class="dest-row">
+        <input type="checkbox" id="dest_comms_hub" ${defs.comms_hub ? "checked" : ""}>
+        <div class="dest-body">
+          <div class="dest-title">Ben's Comms Hub ${m.comms_hub_task_id ? `<span class="badge done">synced</span>` : ""}</div>
+          <div class="dest-sub">Creates a deduped meeting summary task + todos for checked action items below.</div>
+        </div>
+      </div>
+      <div class="dest-row">
+        <input type="checkbox" id="dest_yc_sales_feedback" ${defs.yc_sales_feedback ? "checked" : ""}>
+        <div class="dest-body">
+          <div class="dest-title">YC Sales Call Feedback ${synced.yc_sales_feedback_id ? `<span class="badge done">report #${esc(synced.yc_sales_feedback_id)}</span>` : ""}</div>
+          <div class="dest-sub">Uploads transcript via <code>yc sales-feedback upload</code> for YC call critique.</div>
+        </div>
+      </div>
+      <div class="dest-row">
+        <input type="checkbox" id="dest_yc_sales_crm" ${defs.yc_sales_crm ? "checked" : ""}>
+        <div class="dest-body">
+          <div class="dest-title">YC Sales CRM ${synced.yc_sales_crm_customer_id ? `<span class="badge done">customer #${esc(synced.yc_sales_crm_customer_id)}</span>` : ""}</div>
+          <div class="dest-sub">Appends dated call notes to an existing customer row or creates a new one.</div>
+          <div class="crm-controls">
+            <input type="text" id="f_crm_customer" list="crm_datalist" placeholder="Customer / company name" value="${esc((matchedCrm && matchedCrm.customer_name) || companyGuess)}">
+            <select id="f_crm_stage">
+              ${CRM_STAGES.map(st => `<option value="${st.id}">${st.label}</option>`).join("")}
+            </select>
+            <datalist id="crm_datalist">
+              ${crmCustomers.map(c => `<option value="${esc(c.customer_name)}"></option>`).join("")}
+            </datalist>
+          </div>
+        </div>
+      </div>
+      <div class="dest-row">
+        <input type="checkbox" id="dest_yc_pitch_feedback" ${defs.yc_pitch_feedback ? "checked" : ""}>
+        <div class="dest-body">
+          <div class="dest-title">YC Pitch Feedback ${synced.yc_pitch_feedback_id ? `<span class="badge done">report #${esc(synced.yc_pitch_feedback_id)}</span>` : ""}</div>
+          <div class="dest-sub">Uploads investor call transcript via <code>yc pitch-feedback upload</code>.</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>3. Notes & Summary</h3>
+      <textarea id="f_summary" rows="4">${esc(n.summary || "")}</textarea>
+      <div style="margin-top:12px;">
+        <div class="dest-sub" style="margin-bottom:4px;">Key points (one per line)</div>
+        <textarea id="f_key_points" rows="4">${esc((n.key_points || []).join("\n"))}</textarea>
+      </div>
+      <div style="margin-top:12px;">
+        <div class="dest-sub" style="margin-bottom:4px;">Decisions (one per line)</div>
+        <textarea id="f_decisions" rows="3">${esc((n.decisions || []).join("\n"))}</textarea>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>4. Action Items</h3>
+      <div id="actionItems">
+        ${items.length ? items.map((ai, i) => `
+          <div class="ai-row">
+            <input type="checkbox" class="ai-chk" data-i="${i}" checked>
+            <input type="text" class="ai-owner" value="${esc(ai.owner || "Ben")}">
+            <input type="text" class="ai-task" value="${esc(ai.task || "")}">
+            <select class="ai-prio">
+              <option value="p1" ${ai.priority === "p1" ? "selected" : ""}>p1</option>
+              <option value="p2" ${(!ai.priority || ai.priority === "p2") ? "selected" : ""}>p2</option>
+              <option value="p3" ${ai.priority === "p3" ? "selected" : ""}>p3</option>
+            </select>
+          </div>
+        `).join("") : `<div class="dest-sub">No action items extracted.</div>`}
+      </div>
+    </div>
+
+    <div class="card">
+      <details>
+        <summary>Transcript (${(current.transcript || "").split("\n").length} lines)</summary>
+        <pre class="transcript">${esc(current.transcript || "(no transcript)")}</pre>
+      </details>
+    </div>
+
+    <div class="actions">
+      <button type="button" class="btn primary" id="btnApprove" onclick="submitApprove()">Approve & Send</button>
+      <button type="button" class="btn" id="btnLocal" onclick="submitLocalOnly()">Save Local Only</button>
+      <button type="button" class="btn danger" onclick="submitDiscard()">Discard</button>
+    </div>
+  `;
+}
+
+function collectPayload() {
+  const activePill = document.querySelector(".pill.active");
+  const lines = (id) => document.getElementById(id).value.split("\n").map(s => s.trim()).filter(Boolean);
+  const action_items = [];
+  document.querySelectorAll(".ai-row").forEach(row => {
+    action_items.push({
+      checked: row.querySelector(".ai-chk").checked,
+      owner: row.querySelector(".ai-owner").value.trim() || "Ben",
+      task: row.querySelector(".ai-task").value.trim(),
+      due: "",
+      priority: row.querySelector(".ai-prio").value || "p2",
+    });
+  });
+  const crmName = document.getElementById("f_crm_customer").value.trim();
+  const matched = crmCustomers.find(c => (c.customer_name || "").toLowerCase() === crmName.toLowerCase());
+  return {
+    title: document.getElementById("f_title").value.trim(),
+    call_type: activePill ? activePill.dataset.ct : "other",
+    summary: document.getElementById("f_summary").value.trim(),
+    key_points: lines("f_key_points"),
+    decisions: lines("f_decisions"),
+    action_items: action_items.filter(a => a.task),
+    destinations: {
+      comms_hub: document.getElementById("dest_comms_hub").checked,
+      yc_sales_feedback: document.getElementById("dest_yc_sales_feedback").checked,
+      yc_sales_crm: document.getElementById("dest_yc_sales_crm").checked,
+      yc_pitch_feedback: document.getElementById("dest_yc_pitch_feedback").checked,
+    },
+    yc_crm: {
+      customer_id: matched ? matched.id : null,
+      customer_name: crmName,
+      stage: document.getElementById("f_crm_stage").value,
+    },
+  };
+}
+
+async function submitApprove() {
+  const btn = document.getElementById("btnApprove");
+  btn.disabled = true;
+  btn.textContent = "Sending...";
+  try {
+    const res = await api(`/api/meetings/${encodeURIComponent(current.meta.id)}/approve`, {
+      method: "POST",
+      body: JSON.stringify(collectPayload()),
+    });
+    current = await api(`/api/meetings/${encodeURIComponent(current.meta.id)}`);
+    await loadMeetings(current.meta.id);
+    const msgs = res.messages || ["Saved & routed."];
+    renderMain({ kind: res.errors && res.errors.length ? "err" : "ok", text: msgs.join(" | ") });
+  } catch (e) {
+    renderMain({ kind: "err", text: e.message });
+  }
+}
+
+async function submitLocalOnly() {
+  try {
+    await api(`/api/meetings/${encodeURIComponent(current.meta.id)}/local-only`, {
+      method: "POST",
+      body: JSON.stringify(collectPayload()),
+    });
+    await loadMeetings(current.meta.id);
+    renderMain({ kind: "ok", text: "Saved locally and marked reviewed." });
+  } catch (e) {
+    renderMain({ kind: "err", text: e.message });
+  }
+}
+
+async function submitDiscard() {
+  if (!confirm("Permanently delete this meeting recording and notes?")) return;
+  await api(`/api/meetings/${encodeURIComponent(current.meta.id)}`, { method: "DELETE" });
+  current = null;
+  await loadMeetings();
+}
+
+loadMeetings();
+</script>
+</body>
+</html>

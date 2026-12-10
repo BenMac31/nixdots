@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -40,6 +41,8 @@ MEETINGS_DIR = Path(os.environ.get("MEETING_REC_DIR", str(Path.home() / "Meeting
 COMMS_HUB_DIR = Path(os.environ.get("MEETING_REC_COMMS_DIR", str(Path.home() / ".config/comms-hub")))
 AW_HOST = os.environ.get("TELEM_AW_HOST", "127.0.0.1")
 AW_PORT = int(os.environ.get("TELEM_AW_PORT", "5600"))
+BOARD_PORT = int(os.environ.get("MEETING_REC_BOARD_PORT", "5609"))
+BOARD_HTML_PATH = Path(os.environ.get("MEETING_REC_BOARD_HTML", str(Path(__file__).with_name("board.html"))))
 
 STATE_FILE = STATE_DIR / "state.json"
 CONTROL_FILE = STATE_DIR / "control.json"
@@ -93,6 +96,8 @@ NOTES_SCHEMA = {
     "additionalProperties": False,
     "properties": {
         "title": {"type": "string"},
+        "call_type": {"type": "string", "enum": ["sales", "customer", "investor", "internal", "other"]},
+        "company_name": {"type": "string"},
         "summary": {"type": "string"},
         "key_points": {"type": "array", "items": {"type": "string"}},
         "decisions": {"type": "array", "items": {"type": "string"}},
@@ -126,6 +131,8 @@ NOTES_SCHEMA = {
     },
     "required": [
         "title",
+        "call_type",
+        "company_name",
         "summary",
         "key_points",
         "decisions",
@@ -719,6 +726,8 @@ def summarize_meeting(transcript_md: str, meta: dict, scratch_notes: str = "") -
         "- Never use em dashes anywhere (use commas, colons, or plain hyphens).",
         "- Only state facts supported by the transcript or Ben's scratch notes.",
         "- Infer real speaker names from the attendee list and dialogue when clear; leave uncertain speakers as-is.",
+        "- Classify call_type as one of: sales (prospect/demo/discovery), customer (existing customer onboarding/support), investor (VC/angel/fundraising), internal (Graphide team), other.",
+        "- Set company_name to the external company name discussed (or '' for internal/personal calls).",
         "- Keep action items concrete with clear owner ('Ben' or participant name), due date if mentioned (else ''), and priority (p1/p2/p3).",
         "- Return ONLY valid JSON matching the requested schema.",
         "",
@@ -903,7 +912,12 @@ def render_notes_markdown(meeting_dir: Path, meta: dict, notes: dict | None, mod
     return "\n".join(lines).rstrip() + "\n"
 
 
-def sync_to_comms_hub(meeting_dir: Path, meta: dict, notes: dict | None) -> dict:
+def sync_to_comms_hub(
+    meeting_dir: Path,
+    meta: dict,
+    notes: dict | None,
+    action_items_override: list[dict] | None = None,
+) -> dict:
     """Push meeting summary task and Ben's action-item todos to Ben's Comms Hub."""
     result = {"task_id": meta.get("comms_hub_task_id"), "todo_ids": list(meta.get("comms_hub_todo_ids") or [])}
     if not comms_hub_creds():
@@ -911,9 +925,10 @@ def sync_to_comms_hub(meeting_dir: Path, meta: dict, notes: dict | None) -> dict
 
     title = (notes.get("title") if notes else None) or meta.get("title") or meeting_dir.name
     attendees = meta.get("attendees") or []
+    call_type = meta.get("call_type") or (notes.get("call_type") if notes else None) or "other"
     summary_lines = [
         f"When: {meta.get('started_pt') or ''} ({fmt_mmss(float(meta.get('duration_seconds') or 0))})",
-        f"Platform: {meta.get('platform') or 'manual'}",
+        f"Platform: {meta.get('platform') or 'manual'} | Type: {call_type}",
     ]
     if attendees:
         summary_lines.append(f"Attendees: {', '.join(str(a) for a in attendees)}")
@@ -933,7 +948,7 @@ def sync_to_comms_hub(meeting_dir: Path, meta: dict, notes: dict | None) -> dict
             "dedupeKey": f"meeting:{meta.get('id') or meeting_dir.name}",
             "title": f"Meeting notes: {title}"[:180],
             "summary": "\n".join(summary_lines)[:3500],
-            "tags": ["meeting", "meeting-recorder", str(meta.get("platform") or "manual")],
+            "tags": ["meeting", "meeting-recorder", str(call_type), str(meta.get("platform") or "manual")],
             "priority": "p2",
             "sourceRef": {"kind": "agent", "agentName": "meeting-recorder"},
         }
@@ -943,12 +958,15 @@ def sync_to_comms_hub(meeting_dir: Path, meta: dict, notes: dict | None) -> dict
             if tid:
                 result["task_id"] = str(tid)
 
-    # Create todos for Ben's action items (once per meeting).
-    if notes and not result["todo_ids"]:
+    # Create todos for checked Ben action items (once per meeting).
+    items_src = action_items_override if action_items_override is not None else ((notes or {}).get("action_items") or [])
+    if items_src and not result["todo_ids"]:
         cal_id = meta.get("calendar_event_id") or None
-        for ai in notes.get("action_items") or []:
+        for ai in items_src:
+            if ai.get("checked") is False:
+                continue
             owner = str(ai.get("owner") or "Ben").strip()
-            if owner and "ben" not in owner.lower() and owner.lower() not in ("me", "unassigned", ""):
+            if action_items_override is None and owner and "ben" not in owner.lower() and owner.lower() not in ("me", "unassigned", ""):
                 continue
             task_text = str(ai.get("task") or "").strip()
             if not task_text:
@@ -966,6 +984,360 @@ def sync_to_comms_hub(meeting_dir: Path, meta: dict, notes: dict | None) -> dict
                 result["todo_ids"].append(str(created_todo["id"]))
 
     return result
+
+
+def _run_yc_json(args: list[str], timeout: float = 45.0) -> dict:
+    yc_bin = os.environ.get("MEETING_REC_YC_BIN") or shutil.which("yc")
+    if not yc_bin:
+        raise RuntimeError("`yc` CLI not found on PATH")
+    res = subprocess.run([yc_bin, *args], capture_output=True, text=True, timeout=timeout)
+    if res.returncode != 0:
+        err = (res.stderr or res.stdout or f"exit {res.returncode}").strip()
+        raise RuntimeError(f"yc {' '.join(args[:2])} failed: {err[:280]}")
+    raw = (res.stdout or "").strip()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {"result": parsed}
+    except Exception:
+        return {"raw": raw}
+
+
+def yc_sales_feedback_upload(transcript_path: Path) -> str:
+    data = _run_yc_json(["sales-feedback", "upload", str(transcript_path), "--json"], timeout=60.0)
+    rid = data.get("id") or data.get("report_id") or (data.get("report") or {}).get("id")
+    return str(rid or "queued")
+
+
+def yc_pitch_feedback_upload(transcript_path: Path) -> str:
+    data = _run_yc_json(["pitch-feedback", "upload", str(transcript_path), "--json"], timeout=60.0)
+    rid = data.get("id") or data.get("report_id") or (data.get("report") or {}).get("id")
+    return str(rid or "queued")
+
+
+def yc_sales_crm_list(query: str = "") -> list[dict]:
+    inp: dict = {"page_size": 100}
+    if query:
+        inp["query"] = query
+    data = _run_yc_json(["tools", "run", "sales_crm.get", "--input", json.dumps(inp), "--json"], timeout=30.0)
+    customers = data.get("customers") or (data.get("result") or {}).get("customers") or []
+    return [c for c in customers if isinstance(c, dict)]
+
+
+def yc_sales_crm_upsert_note(
+    meeting_dir: Path,
+    meta: dict,
+    notes: dict,
+    *,
+    customer_id: int | None = None,
+    customer_name: str = "",
+    stage: str = "",
+) -> dict:
+    """Append dated call notes to an existing YC Sales CRM customer or create a new one."""
+    name = customer_name.strip() or str(meta.get("company_name") or "").strip()
+    if not customer_id and not name:
+        raise RuntimeError("Customer name is required for YC Sales CRM sync")
+
+    date_str = (meta.get("started_pt") or fmt_pt())[:10]
+    title = meta.get("title") or meeting_dir.name
+    note_lines = [f"[{date_str}] {title}"]
+    if notes.get("summary"):
+        note_lines.append(str(notes["summary"]).strip())
+    for kp in (notes.get("key_points") or [])[:5]:
+        note_lines.append(f"- {kp}")
+    for dec in (notes.get("decisions") or [])[:4]:
+        note_lines.append(f"Decision: {dec}")
+    call_block = "\n".join(note_lines).strip()
+
+    existing_row = None
+    if customer_id:
+        for c in yc_sales_crm_list(query=name):
+            if c.get("id") == customer_id:
+                existing_row = c
+                break
+    elif name:
+        for c in yc_sales_crm_list(query=name):
+            if str(c.get("customer_name") or "").strip().lower() == name.lower():
+                existing_row = c
+                customer_id = c.get("id")
+                break
+
+    if customer_id:
+        prev_notes = str((existing_row or {}).get("notes") or "").strip()
+        combined_notes = f"{prev_notes}\n\n{call_block}".strip() if prev_notes else call_block
+        inp: dict = {"customer_id": int(customer_id), "notes": combined_notes}
+        if stage:
+            inp["relationship_status"] = stage
+        res = _run_yc_json(["tools", "run", "sales_crm.update_customer", "--input", json.dumps(inp), "--json"], timeout=30.0)
+        return {"action": "updated", "customer_id": int(customer_id), "response": res}
+
+    inp_create: dict = {
+        "customer_name": name[:255],
+        "notes": call_block,
+    }
+    if stage:
+        inp_create["relationship_status"] = stage
+    pocs = []
+    for att in (meta.get("attendees") or [])[:5]:
+        s = str(att).strip()
+        if "@" in s:
+            pocs.append({"name": attendee_display_name(s), "email": s})
+    if pocs:
+        inp_create["buyer_pocs_attributes"] = pocs
+    res = _run_yc_json(["tools", "run", "sales_crm.create_customer", "--input", json.dumps(inp_create), "--json"], timeout=30.0)
+    cid = res.get("id") or (res.get("customer") or {}).get("id") or (res.get("result") or {}).get("id")
+    return {"action": "created", "customer_id": cid, "response": res}
+
+
+def _apply_board_edits(meeting_dir: Path, payload: dict) -> tuple[dict, dict]:
+    meta_path = meeting_dir / "meeting.json"
+    notes_json_path = meeting_dir / "notes.json"
+    notes_md_path = meeting_dir / "notes.md"
+
+    meta = read_json(meta_path) or {"id": meeting_dir.name}
+    notes = read_json(notes_json_path) or {}
+
+    if payload.get("title"):
+        meta["title"] = str(payload["title"]).strip()
+        notes["title"] = meta["title"]
+    if payload.get("call_type"):
+        meta["call_type"] = str(payload["call_type"]).strip()
+        notes["call_type"] = meta["call_type"]
+    yc_crm = payload.get("yc_crm") or {}
+    if yc_crm.get("customer_name"):
+        meta["company_name"] = str(yc_crm["customer_name"]).strip()
+        notes["company_name"] = meta["company_name"]
+    if "summary" in payload:
+        notes["summary"] = str(payload["summary"] or "").strip()
+    if isinstance(payload.get("key_points"), list):
+        notes["key_points"] = [str(x).strip() for x in payload["key_points"] if str(x).strip()]
+    if isinstance(payload.get("decisions"), list):
+        notes["decisions"] = [str(x).strip() for x in payload["decisions"] if str(x).strip()]
+    if isinstance(payload.get("action_items"), list):
+        notes["action_items"] = payload["action_items"]
+
+    notes = _strip_em_dashes(notes)
+    write_json_atomic(notes_json_path, notes)
+    notes_md_path.write_text(
+        render_notes_markdown(meeting_dir, meta, notes, str(meta.get("summary_model") or "")),
+        encoding="utf-8",
+    )
+    write_json_atomic(meta_path, meta)
+    return meta, notes
+
+
+def approve_and_route_meeting(meeting_dir: Path, payload: dict) -> dict:
+    """Save user edits from the post-meeting board and dispatch to selected destinations."""
+    meta, notes = _apply_board_edits(meeting_dir, payload)
+    dests = payload.get("destinations") or {}
+    sync_results = dict(meta.get("sync_results") or {})
+    messages: list[str] = []
+    errors: list[str] = []
+    transcript_path = meeting_dir / "transcript.md"
+
+    if dests.get("comms_hub"):
+        try:
+            ai_list = payload.get("action_items") if isinstance(payload.get("action_items"), list) else None
+            res = sync_to_comms_hub(meeting_dir, meta, notes, action_items_override=ai_list)
+            meta["comms_hub_task_id"] = res.get("task_id")
+            meta["comms_hub_todo_ids"] = res.get("todo_ids") or []
+            messages.append(f"Comms Hub: task={res.get('task_id') or 'ok'}, {len(meta['comms_hub_todo_ids'])} todos")
+        except Exception as exc:
+            errors.append(f"Comms Hub: {exc}")
+
+    if dests.get("yc_sales_feedback") and not sync_results.get("yc_sales_feedback_id"):
+        try:
+            if not transcript_path.exists():
+                raise RuntimeError("transcript.md missing")
+            rid = yc_sales_feedback_upload(transcript_path)
+            sync_results["yc_sales_feedback_id"] = rid
+            messages.append(f"YC Sales Feedback: report #{rid}")
+        except Exception as exc:
+            errors.append(f"YC Sales Feedback: {exc}")
+
+    if dests.get("yc_pitch_feedback") and not sync_results.get("yc_pitch_feedback_id"):
+        try:
+            if not transcript_path.exists():
+                raise RuntimeError("transcript.md missing")
+            rid = yc_pitch_feedback_upload(transcript_path)
+            sync_results["yc_pitch_feedback_id"] = rid
+            messages.append(f"YC Pitch Feedback: report #{rid}")
+        except Exception as exc:
+            errors.append(f"YC Pitch Feedback: {exc}")
+
+    if dests.get("yc_sales_crm"):
+        try:
+            yc_crm = payload.get("yc_crm") or {}
+            res = yc_sales_crm_upsert_note(
+                meeting_dir,
+                meta,
+                notes,
+                customer_id=yc_crm.get("customer_id"),
+                customer_name=str(yc_crm.get("customer_name") or ""),
+                stage=str(yc_crm.get("stage") or ""),
+            )
+            sync_results["yc_sales_crm_customer_id"] = res.get("customer_id")
+            messages.append(f"YC Sales CRM: {res['action']} customer #{res.get('customer_id')}")
+        except Exception as exc:
+            errors.append(f"YC Sales CRM: {exc}")
+
+    meta["sync_results"] = sync_results
+    meta["reviewed_utc"] = iso_utc()
+    meta["status"] = "reviewed" if not errors else "pending_review"
+    write_json_atomic(meeting_dir / "meeting.json", meta)
+    if errors:
+        messages.extend(errors)
+    return {"ok": not errors, "messages": messages, "errors": errors, "sync_results": sync_results}
+
+
+def open_board_url(port: int, meeting_id: str | None = None) -> None:
+    url = f"http://127.0.0.1:{port}/"
+    if meeting_id:
+        url += f"?meeting={urllib.parse.quote(meeting_id)}"
+    opener = os.environ.get("MEETING_REC_XDG_OPEN") or shutil.which("xdg-open")
+    if not opener:
+        return
+    try:
+        subprocess.Popen([opener, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+
+def start_board_server(port: int = BOARD_PORT) -> ThreadingHTTPServer | None:
+    """Loopback-only HTTP server for the post-meeting classification & routing board."""
+    crm_cache: dict = {"ts": 0.0, "customers": []}
+
+    class BoardHandler(BaseHTTPRequestHandler):
+        def log_message(self, _fmt, *_args):
+            return
+
+        def _send_json(self, code: int, obj: dict):
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json(self) -> dict:
+            n = int(self.headers.get("Content-Length") or "0")
+            if n <= 0:
+                return {}
+            raw = self.rfile.read(min(n, 2 * 1024 * 1024))
+            parsed = json.loads(raw.decode("utf-8"))
+            return parsed if isinstance(parsed, dict) else {}
+
+        def _resolve_dir(self, mid: str) -> Path | None:
+            safe = os.path.basename(urllib.parse.unquote(mid))
+            if not safe or safe in (".", ".."):
+                return None
+            p = MEETINGS_DIR / safe
+            return p if p.is_dir() else None
+
+        def do_GET(self):
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            if path in ("/", "/index.html"):
+                if not BOARD_HTML_PATH.exists():
+                    self._send_json(500, {"error": f"board.html missing at {BOARD_HTML_PATH}"})
+                    return
+                body = BOARD_HTML_PATH.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if path == "/api/meetings":
+                out = []
+                if MEETINGS_DIR.exists():
+                    for d in sorted([x for x in MEETINGS_DIR.iterdir() if x.is_dir()], reverse=True)[:100]:
+                        m = read_json(d / "meeting.json") or {"id": d.name, "title": d.name, "status": "unknown"}
+                        m.setdefault("id", d.name)
+                        out.append(m)
+                self._send_json(200, {"meetings": out})
+                return
+
+            if path == "/api/yc/customers":
+                now_m = time.monotonic()
+                if (now_m - crm_cache["ts"]) > 60.0:
+                    try:
+                        crm_cache["customers"] = yc_sales_crm_list()
+                        crm_cache["ts"] = now_m
+                    except Exception:
+                        pass
+                self._send_json(200, {"customers": crm_cache["customers"]})
+                return
+
+            m_get = re.match(r"^/api/meetings/([^/]+)$", path)
+            if m_get:
+                mdir = self._resolve_dir(m_get.group(1))
+                if not mdir:
+                    self._send_json(404, {"error": "meeting not found"})
+                    return
+                meta = read_json(mdir / "meeting.json") or {"id": mdir.name}
+                notes = read_json(mdir / "notes.json") or {}
+                tr = (mdir / "transcript.md").read_text(encoding="utf-8") if (mdir / "transcript.md").exists() else ""
+                sc = (mdir / "scratch.md").read_text(encoding="utf-8") if (mdir / "scratch.md").exists() else ""
+                self._send_json(200, {"meta": meta, "notes": notes, "transcript": tr, "scratch": sc})
+                return
+
+            self._send_json(404, {"error": "not found"})
+
+        def do_POST(self):
+            path = urllib.parse.urlparse(self.path).path
+            m_app = re.match(r"^/api/meetings/([^/]+)/approve$", path)
+            if m_app:
+                mdir = self._resolve_dir(m_app.group(1))
+                if not mdir:
+                    self._send_json(404, {"error": "meeting not found"})
+                    return
+                try:
+                    res = approve_and_route_meeting(mdir, self._read_json())
+                    self._send_json(200, res)
+                except Exception as exc:
+                    self._send_json(500, {"error": str(exc)})
+                return
+
+            m_loc = re.match(r"^/api/meetings/([^/]+)/local-only$", path)
+            if m_loc:
+                mdir = self._resolve_dir(m_loc.group(1))
+                if not mdir:
+                    self._send_json(404, {"error": "meeting not found"})
+                    return
+                meta, _ = _apply_board_edits(mdir, self._read_json())
+                meta["status"] = "reviewed"
+                meta["reviewed_utc"] = iso_utc()
+                write_json_atomic(mdir / "meeting.json", meta)
+                self._send_json(200, {"ok": True})
+                return
+
+            self._send_json(404, {"error": "not found"})
+
+        def do_DELETE(self):
+            path = urllib.parse.urlparse(self.path).path
+            m_del = re.match(r"^/api/meetings/([^/]+)$", path)
+            if m_del:
+                mdir = self._resolve_dir(m_del.group(1))
+                if not mdir:
+                    self._send_json(404, {"error": "meeting not found"})
+                    return
+                shutil.rmtree(mdir, ignore_errors=True)
+                self._send_json(200, {"ok": True})
+                return
+            self._send_json(404, {"error": "not found"})
+
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", port), BoardHandler)
+        srv.daemon_threads = True
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        return srv
+    except Exception as exc:
+        print(f"[meeting-rec] board server failed on 127.0.0.1:{port}: {exc}", file=sys.stderr)
+        return None
 
 
 def record_telem_marker(title: str) -> None:
@@ -1033,6 +1405,10 @@ def process_meeting_dir(
             meta["summary_model"] = model_used
             if notes_obj.get("title"):
                 meta["title"] = notes_obj["title"]
+            if notes_obj.get("call_type"):
+                meta["call_type"] = notes_obj["call_type"]
+            if notes_obj.get("company_name"):
+                meta["company_name"] = notes_obj["company_name"]
         notes_md_path.write_text(
             render_notes_markdown(meeting_dir, meta, notes_obj, model_used),
             encoding="utf-8",
@@ -1045,8 +1421,10 @@ def process_meeting_dir(
         meta["comms_hub_task_id"] = sync_res.get("task_id")
         meta["comms_hub_todo_ids"] = sync_res.get("todo_ids") or []
         meta["synced_utc"] = iso_utc()
+        meta["status"] = "reviewed"
+    else:
+        meta["status"] = "pending_review"
 
-    meta["status"] = "done"
     write_json_atomic(meta_path, meta)
     return meta
 
@@ -1081,6 +1459,8 @@ class MeetingRecorderDaemon:
         start_debounce: int,
         stop_grace: int,
         min_duration: int,
+        board_port: int = BOARD_PORT,
+        open_board: bool = True,
     ):
         self.ffmpeg_bin = ffmpeg_bin
         self.pactl_bin = pactl_bin
@@ -1090,10 +1470,13 @@ class MeetingRecorderDaemon:
         self.start_debounce = start_debounce
         self.stop_grace = stop_grace
         self.min_duration = min_duration
+        self.board_port = board_port
+        self.open_board = open_board
 
         self.cal_cache = CalendarCache()
         self.active: ActiveRecording | None = None
         self.running = True
+        self._board_srv: ThreadingHTTPServer | None = None
         self._signal_first_seen: float | None = None
         self._signal_last_seen: float | None = None
         self._last_signal: dict | None = None
@@ -1286,14 +1669,15 @@ class MeetingRecorderDaemon:
                 meeting_dir,
                 do_transcribe=True,
                 do_summarize=True,
-                do_sync=self.comms_sync,
+                do_sync=False,
             )
-            todos_n = len(meta.get("comms_hub_todo_ids") or [])
-            sync_msg = f" Synced to Comms Hub ({todos_n} todos)." if meta.get("comms_hub_task_id") else ""
+            call_type = meta.get("call_type") or "other"
             notify(
-                f"Notes ready: {meta.get('title')}",
-                f"Saved to {meeting_dir / 'notes.md'}.{sync_msg}",
+                f"Review meeting: {meta.get('title')}",
+                f"Classified as {call_type}. Opening post-meeting board to route notes.",
             )
+            if self.open_board and self._board_srv is not None:
+                open_board_url(self.board_port, meeting_id=meta.get("id") or meeting_dir.name)
         except Exception as exc:
             meta_path = meeting_dir / "meeting.json"
             meta = read_json(meta_path) or {}
@@ -1338,6 +1722,7 @@ class MeetingRecorderDaemon:
         signal.signal(signal.SIGINT, _stop)
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         MEETINGS_DIR.mkdir(parents=True, exist_ok=True)
+        self._board_srv = start_board_server(self.board_port)
         self._publish_state("idle")
 
         while self.running:
@@ -1376,6 +1761,11 @@ class MeetingRecorderDaemon:
 
         if self.active is not None:
             self.stop_recording(discard=False, reason="daemon_shutdown")
+        if self._board_srv is not None:
+            try:
+                self._board_srv.shutdown()
+            except Exception:
+                pass
         self._publish_state("stopped")
         return 0
 
@@ -1458,6 +1848,13 @@ def main(argv: list[str] | None = None) -> int:
     p_daemon.add_argument("--start-debounce", type=int, default=8)
     p_daemon.add_argument("--stop-grace", type=int, default=25)
     p_daemon.add_argument("--min-duration", type=int, default=20)
+    p_daemon.add_argument("--board-port", type=int, default=BOARD_PORT)
+    p_daemon.add_argument("--open-board", action=argparse.BooleanOptionalAction, default=True)
+
+    p_board = sub.add_parser("board", help="Open the post-meeting review & routing board")
+    p_board.add_argument("--port", type=int, default=BOARD_PORT)
+    p_board.add_argument("--meeting", default="")
+    p_board.add_argument("--no-open", action="store_true")
 
     p_start = sub.add_parser("start", help="Manually start recording")
     p_start.add_argument("title", nargs="*", help="Optional meeting title")
@@ -1505,7 +1902,35 @@ def main(argv: list[str] | None = None) -> int:
             start_debounce=args.start_debounce,
             stop_grace=args.stop_grace,
             min_duration=args.min_duration,
+            board_port=args.board_port,
+            open_board=args.open_board,
         ).run()
+
+    if args.cmd == "board":
+        # If the daemon's board is already listening, just open it.
+        url = f"http://127.0.0.1:{args.port}/"
+        if args.meeting:
+            url += f"?meeting={urllib.parse.quote(args.meeting)}"
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{args.port}/api/meetings", timeout=1.0):
+                if not args.no_open:
+                    open_board_url(args.port, meeting_id=args.meeting or None)
+                print(f"Post-meeting board running at {url}")
+                return 0
+        except Exception:
+            pass
+        srv = start_board_server(args.port)
+        if srv is None:
+            return 1
+        print(f"Serving post-meeting board at {url} (Ctrl+C to stop)")
+        if not args.no_open:
+            open_board_url(args.port, meeting_id=args.meeting or None)
+        try:
+            while True:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            srv.shutdown()
+            return 0
 
     if args.cmd == "start":
         title = " ".join(args.title).strip() or None

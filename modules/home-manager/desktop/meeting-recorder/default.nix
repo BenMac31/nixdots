@@ -7,10 +7,13 @@ let
 
   meetingRecPkg = pkgs.writeShellScriptBin "meeting-rec" ''
     export MEETING_REC_DIR="''${MEETING_REC_DIR:-${meetingsDir}}"
+    export MEETING_REC_BOARD_PORT="''${MEETING_REC_BOARD_PORT:-${toString cfg.boardPort}}"
+    export MEETING_REC_BOARD_HTML="${./board.html}"
     export MEETING_REC_FFMPEG="''${MEETING_REC_FFMPEG:-${pkgs.ffmpeg}/bin/ffmpeg}"
     export MEETING_REC_PACTL="''${MEETING_REC_PACTL:-${pkgs.pulseaudio}/bin/pactl}"
     export MEETING_REC_HYPRCTL="''${MEETING_REC_HYPRCTL:-${pkgs.hyprland}/bin/hyprctl}"
     export MEETING_REC_NOTIFY_SEND="''${MEETING_REC_NOTIFY_SEND:-${pkgs.libnotify}/bin/notify-send}"
+    export MEETING_REC_XDG_OPEN="''${MEETING_REC_XDG_OPEN:-${pkgs.xdg-utils}/bin/xdg-open}"
     export PATH="${config.home.profileDirectory}/bin:${pkgs.coreutils}/bin:''${PATH:-/run/current-system/sw/bin}"
     exec ${lib.getExe python} ${./meeting_recorder.py} "$@"
   '';
@@ -19,6 +22,7 @@ let
     set -euo pipefail
     status_line=$(${meetingRecPkg}/bin/meeting-rec status 2>/dev/null || echo "STOPPED")
     choices=$(cat <<'EOF'
+    open review board
     toggle
     start (custom title)
     stop & process
@@ -32,6 +36,9 @@ let
     [ -z "$pick" ] && exit 0
 
     case "$pick" in
+      "open review board")
+        ${meetingRecPkg}/bin/meeting-rec board
+        ;;
       toggle)
         ${meetingRecPkg}/bin/meeting-rec toggle
         ;;
@@ -64,10 +71,13 @@ let
 
   daemonBin = pkgs.writeShellScript "meeting-recorder-daemon" ''
     export MEETING_REC_DIR="''${MEETING_REC_DIR:-${meetingsDir}}"
+    export MEETING_REC_BOARD_PORT="${toString cfg.boardPort}"
+    export MEETING_REC_BOARD_HTML="${./board.html}"
     export MEETING_REC_FFMPEG="${pkgs.ffmpeg}/bin/ffmpeg"
     export MEETING_REC_PACTL="${pkgs.pulseaudio}/bin/pactl"
     export MEETING_REC_HYPRCTL="${pkgs.hyprland}/bin/hyprctl"
     export MEETING_REC_NOTIFY_SEND="${pkgs.libnotify}/bin/notify-send"
+    export MEETING_REC_XDG_OPEN="${pkgs.xdg-utils}/bin/xdg-open"
     export PATH="${config.home.profileDirectory}/bin:${pkgs.coreutils}/bin:''${PATH:-/run/current-system/sw/bin}"
     exec ${lib.getExe python} ${./meeting_recorder.py} daemon \
       --ffmpeg ${pkgs.ffmpeg}/bin/ffmpeg \
@@ -77,7 +87,9 @@ let
       ${if cfg.commsHubSync then "--comms-sync" else "--no-comms-sync"} \
       --start-debounce ${toString cfg.startDebounceSeconds} \
       --stop-grace ${toString cfg.stopGraceSeconds} \
-      --min-duration ${toString cfg.minDurationSeconds}
+      --min-duration ${toString cfg.minDurationSeconds} \
+      --board-port ${toString cfg.boardPort} \
+      ${if cfg.openBoardOnFinish then "--open-board" else "--no-open-board"}
   '';
 in
 {
@@ -112,6 +124,16 @@ in
       type = lib.types.ints.positive;
       default = 20;
       description = "Discard auto-triggered recordings shorter than this duration.";
+    };
+    boardPort = lib.mkOption {
+      type = lib.types.port;
+      default = 5609;
+      description = "Loopback port for the post-meeting classification and routing board.";
+    };
+    openBoardOnFinish = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Automatically open the post-meeting review board in the browser when a call finishes processing.";
     };
   };
 
