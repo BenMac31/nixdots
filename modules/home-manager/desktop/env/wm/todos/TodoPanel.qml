@@ -9,15 +9,16 @@ ColumnLayout {
 
     property string owner: "ben"        // "ben" | "dan"
     property string prepMode: "plan"    // "plan" | "draft" | "none"
+    property string dueToken: ""        // "", "@eod", "@tomorrow", "@fri", "@in2h"
     property int acIndex: 0
 
     readonly property var defaultTags: [
-        "#personal", "#health", "#meetings", "#graphide", "#comms-hub",
+        "#personal", "#health", "#meetings", "#customers", "#graphide", "#comms-hub",
         "#ci-base", "#website", "#grail", "#nixos", "#outbound", "#admin"
     ]
     readonly property var defaultAt: [
-        "@dan", "@ben", "@today", "@tomorrow", "@draft", "@no-session",
-        "@9am", "@12pm", "@2pm", "@4pm", "@6pm"
+        "@dan", "@ben", "@eod", "@eow", "@today", "@tomorrow", "@mon", "@tue", "@wed", "@thu", "@fri",
+        "@in2h", "@in1d", "@draft", "@no-session", "@9am", "@12pm", "@2pm", "@4pm", "@6pm"
     ]
     readonly property var defaultPrio: ["!p0", "!p1", "!p2", "!p3"]
 
@@ -25,7 +26,7 @@ ColumnLayout {
         const text = taskInput.text || "";
         const pos = taskInput.cursorPosition;
         const left = text.slice(0, pos);
-        const m = left.match(/(?:^|\s)([#@!][A-Za-z0-9_-]*)$/);
+        const m = left.match(/(?:^|\s)([#@!][A-Za-z0-9_:-]*)$/);
         if (!m) return null;
         const tok = m[1];
         const start = pos - tok.length;
@@ -53,7 +54,11 @@ ColumnLayout {
                 }
             }
         } else if (activeToken.prefix === "@") {
-            pool = defaultAt;
+            pool = defaultAt.slice();
+            for (let m = 0; m < TodoHubState.todos.length; m++) {
+                const tid = TodoHubState.todos[m].id;
+                if (tid) pool.push("@after:" + tid);
+            }
         } else if (activeToken.prefix === "!") {
             pool = defaultPrio;
         }
@@ -113,17 +118,55 @@ ColumnLayout {
     function submit() {
         const text = taskInput.text.trim();
         if (!text || TodoHubState.busy) return;
-        TodoHubState.addTask(text, notesInput.text, panel.owner, panel.prepMode);
+        TodoHubState.addTask(text, notesInput.text, panel.owner, panel.prepMode, panel.dueToken);
     }
 
     function formatDue(iso) {
         if (!iso) return "";
         const d = new Date(iso);
         if (isNaN(d.getTime())) return "";
-        return Qt.formatDateTime(d, "MMM d, h:mm ap");
+        const diffMs = d.getTime() - Date.now();
+        if (diffMs < 0) {
+            const mins = Math.round(-diffMs / 60000);
+            if (mins < 60) return "Overdue " + mins + "m";
+            const hrs = Math.round(mins / 60);
+            if (hrs < 48) return "Overdue " + hrs + "h";
+            return "Overdue " + Math.round(hrs / 24) + "d";
+        }
+        return Qt.formatDateTime(d, "ddd MMM d, h:mm ap");
+    }
+
+    function dueColor(iso) {
+        if (!iso) return Theme.muted;
+        const d = new Date(iso);
+        if (isNaN(d.getTime())) return Theme.muted;
+        const diffMs = d.getTime() - Date.now();
+        if (diffMs < 0) return Theme.danger;
+        if (diffMs < 24 * 3600 * 1000) return Theme.accent;
+        return Theme.muted;
+    }
+
+    function blockedLabel(todo) {
+        const arr = todo.blocked_by || [];
+        if (!arr.length) return "";
+        const bits = [];
+        for (let i = 0; i < arr.length; i++) {
+            bits.push((arr[i].title || arr[i].id) + (arr[i].owner ? (" (@" + arr[i].owner + ")") : ""));
+        }
+        return "Waiting on: " + bits.join(", ");
+    }
+
+    function chainAfter(todoId) {
+        const prefix = "@after:" + todoId + " ";
+        if (taskInput.text.indexOf(prefix) < 0) {
+            taskInput.text = taskInput.text ? (taskInput.text.trim() + " " + prefix) : prefix;
+        }
+        taskInput.cursorPosition = taskInput.text.length;
+        taskInput.forceActiveFocus();
     }
 
     function t3Badge(todo) {
+        if (todo.status === "blocked") return "Blocked";
         const s = todo.t3_status || "";
         if (s === "ready") return "T3 Ready";
         if (s === "prepping" || s === "pending") return "Prepping...";
@@ -139,6 +182,7 @@ ColumnLayout {
         function onCreated() {
             taskInput.text = "";
             notesInput.text = "";
+            panel.dueToken = "";
             if (panel.visible) taskInput.forceActiveFocus();
         }
     }
@@ -151,7 +195,7 @@ ColumnLayout {
         Layout.fillWidth: true
         implicitHeight: 42
         maximumLength: 300
-        placeholderText: "New task... (#tag, @dan/@2pm/@draft, !p0-p3, Tab completes)"
+        placeholderText: "New task... (use `->` for chains, #tag, @dan/@eod/@fri/@in2h, !p0-p3)"
         color: Theme.text
         placeholderTextColor: Theme.muted
         font { family: Theme.serif; weight: Theme.weight; pixelSize: 16 }
@@ -295,6 +339,30 @@ ColumnLayout {
         }
     }
 
+    // Quick due-date chips
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 6
+        Caption { text: "Due:" }
+        Repeater {
+            model: [
+                { label: "None", tok: "" },
+                { label: "Today EOD", tok: "@eod" },
+                { label: "Tomorrow", tok: "@tomorrow" },
+                { label: "Fri", tok: "@fri" },
+                { label: "+2h", tok: "@in2h" }
+            ]
+            delegate: Choice {
+                required property var modelData
+                text: modelData.label
+                active: panel.dueToken === modelData.tok
+                onClicked: panel.dueToken = modelData.tok
+            }
+        }
+        Item { Layout.fillWidth: true }
+        Caption { text: "Chain: A @dan -> B @ben" }
+    }
+
     // Mode + Assignee toggles
     RowLayout {
         Layout.fillWidth: true
@@ -350,7 +418,7 @@ ColumnLayout {
 
     Rule {}
 
-    // Filter bar for open todos
+    // Filter bar for open / blocked todos
     RowLayout {
         Layout.fillWidth: true
         spacing: 8
@@ -363,6 +431,11 @@ ColumnLayout {
             text: "Dan"
             active: TodoHubState.filterFounder === "dan"
             onClicked: TodoHubState.setFilter("dan")
+        }
+        Choice {
+            text: "Blocked"
+            active: TodoHubState.filterFounder === "blocked"
+            onClicked: TodoHubState.setFilter("blocked")
         }
         Choice {
             text: "Both"
@@ -440,7 +513,24 @@ ColumnLayout {
                             Caption {
                                 visible: Boolean(modelData.due_at)
                                 text: panel.formatDue(modelData.due_at)
+                                color: panel.dueColor(modelData.due_at)
                             }
+                        }
+
+                        Caption {
+                            Layout.fillWidth: true
+                            visible: Boolean(modelData.status === "blocked" && modelData.blocked_by && modelData.blocked_by.length > 0)
+                            text: panel.blockedLabel(modelData)
+                            color: Theme.accent
+                            elide: Text.ElideRight
+                        }
+
+                        Caption {
+                            Layout.fillWidth: true
+                            visible: Boolean(modelData.status === "open" && modelData.unblocked_reason)
+                            text: "Unblocked: " + (modelData.unblocked_reason || "")
+                            color: Theme.accent
+                            elide: Text.ElideRight
                         }
 
                         Text {
@@ -471,8 +561,13 @@ ColumnLayout {
                                 visible: !modelData.t3_summary && !modelData.project
                             }
                             Action {
+                                text: "Chain +"
+                                onClicked: panel.chainAfter(modelData.id)
+                            }
+                            Action {
                                 text: panel.t3Badge(modelData)
                                 active: modelData.t3_status === "ready"
+                                enabled: modelData.status !== "blocked"
                                 onClicked: TodoHubState.openSession(modelData.id)
                             }
                             Action {

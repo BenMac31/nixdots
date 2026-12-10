@@ -20,9 +20,15 @@ QtObject {
         root.loading = true;
         root.error = "";
         let args = [todoBin, "ls", "--json"];
-        if (filterFounder === "all") args.push("--all");
-        else if (filterFounder === "dan") args.push("--dan");
-        else args.push("--ben");
+        if (filterFounder === "blocked") {
+            args.push("--all", "--blocked");
+        } else if (filterFounder === "all") {
+            args.push("--all");
+        } else if (filterFounder === "dan") {
+            args.push("--dan");
+        } else {
+            args.push("--ben");
+        }
         loader.command = args;
         loader.running = true;
         if (syncFirst && !syncer.running) {
@@ -37,17 +43,23 @@ QtObject {
         refresh(false);
     }
 
-    function addTask(rawText, notes, owner, prepMode) {
-        const text = (rawText || "").trim();
+    function addTask(rawText, notes, owner, prepMode, dueToken) {
+        let text = (rawText || "").trim();
         if (!text || mutator.running) return;
+        if (dueToken && text.indexOf(dueToken) < 0) {
+            text = text + " " + dueToken;
+        }
         root.busy = true;
         root.error = "";
-        root.statusMessage = owner === "dan"
-            ? "Sending to Dan (xiaserver/checkin)..."
-            : (prepMode === "none" ? "Saving task..." : "Creating task & spawning T3 Code prep session...");
+        const isChain = text.indexOf(" -> ") >= 0 || text.toLowerCase().indexOf(" then: ") >= 0;
+        root.statusMessage = isChain
+            ? "Creating linked task chain..."
+            : (owner === "dan"
+                ? "Sending to Dan (xiaserver/checkin)..."
+                : (prepMode === "none" ? "Saving task..." : "Creating task & spawning T3 Code prep session..."));
 
         let args = [todoBin, "add", "--json", "--quiet"];
-        if (owner === "dan" && text.toLowerCase().indexOf("@dan") < 0 && text.toLowerCase().indexOf("@ben") < 0) {
+        if (!isChain && owner === "dan" && text.toLowerCase().indexOf("@dan") < 0 && text.toLowerCase().indexOf("@ben") < 0) {
             args.push("--for", "dan");
         }
         if (prepMode === "draft" && text.toLowerCase().indexOf("@draft") < 0) {
@@ -138,14 +150,21 @@ QtObject {
                         root.statusMessage = "";
                     } else {
                         if (mutator.actionKind === "add") {
-                            const hasT3 = Boolean(data.t3_thread_url);
-                            const sentDan = data.owner === "dan";
-                            root.statusMessage = sentDan
-                                ? "Sent to Dan on xiaserver/checkin."
-                                : (hasT3 ? "Created + T3 Code session prepping." : "Task saved.");
+                            if (Array.isArray(data.chain) && data.chain.length > 1) {
+                                root.statusMessage = "Created " + data.chain.length + "-step dependency chain.";
+                            } else {
+                                const hasT3 = Boolean(data.t3_thread_url);
+                                const sentDan = data.owner === "dan";
+                                root.statusMessage = sentDan
+                                    ? "Sent to Dan on xiaserver/checkin."
+                                    : (data.status === "blocked"
+                                        ? "Saved (waiting on parent task)."
+                                        : (hasT3 ? "Created + T3 Code session prepping." : "Task saved."));
+                            }
                             root.created(data);
                         } else if (mutator.actionKind === "done") {
-                            root.statusMessage = "Marked done.";
+                            const unb = Array.isArray(data.unblocked) ? data.unblocked.length : 0;
+                            root.statusMessage = unb > 0 ? ("Marked done (unblocked " + unb + " task" + (unb === 1 ? "" : "s") + ").") : "Marked done.";
                         } else if (mutator.actionKind === "assign") {
                             root.statusMessage = "Sent to Dan (xiaserver/checkin).";
                         }
