@@ -5,10 +5,105 @@ import QtQuick.Layouts
 ColumnLayout {
     id: panel
     anchors.margins: 16
-    spacing: 12
+    spacing: 10
 
     property string owner: "ben"        // "ben" | "dan"
     property string prepMode: "plan"    // "plan" | "draft" | "none"
+    property int acIndex: 0
+
+    readonly property var defaultTags: [
+        "#personal", "#health", "#meetings", "#graphide", "#comms-hub",
+        "#ci-base", "#website", "#grail", "#nixos", "#outbound", "#admin"
+    ]
+    readonly property var defaultAt: [
+        "@dan", "@ben", "@today", "@tomorrow", "@draft", "@no-session",
+        "@9am", "@12pm", "@2pm", "@4pm", "@6pm"
+    ]
+    readonly property var defaultPrio: ["!p0", "!p1", "!p2", "!p3"]
+
+    readonly property var activeToken: {
+        const text = taskInput.text || "";
+        const pos = taskInput.cursorPosition;
+        const left = text.slice(0, pos);
+        const m = left.match(/(?:^|\s)([#@!][A-Za-z0-9_-]*)$/);
+        if (!m) return null;
+        const tok = m[1];
+        const start = pos - tok.length;
+        return { token: tok, start: start, end: pos, prefix: tok.charAt(0) };
+    }
+
+    readonly property var completions: {
+        if (!activeToken || !taskInput.activeFocus) return [];
+        const tok = activeToken.token.toLowerCase();
+        let pool = [];
+        if (activeToken.prefix === "#") {
+            const seen = {};
+            for (let i = 0; i < defaultTags.length; i++) {
+                seen[defaultTags[i]] = true;
+                pool.push(defaultTags[i]);
+            }
+            for (let j = 0; j < TodoHubState.todos.length; j++) {
+                const p = (TodoHubState.todos[j].project || "").trim();
+                if (p) {
+                    const tag = "#" + p;
+                    if (!seen[tag]) {
+                        seen[tag] = true;
+                        pool.push(tag);
+                    }
+                }
+            }
+        } else if (activeToken.prefix === "@") {
+            pool = defaultAt;
+        } else if (activeToken.prefix === "!") {
+            pool = defaultPrio;
+        }
+        const out = [];
+        for (let k = 0; k < pool.length; k++) {
+            if (pool[k].toLowerCase().indexOf(tok) === 0 && pool[k].toLowerCase() !== tok) {
+                out.push(pool[k]);
+            }
+        }
+        return out.slice(0, 8);
+    }
+
+    onCompletionsChanged: {
+        if (acIndex >= completions.length) acIndex = 0;
+    }
+
+    function applyCompletion(choice) {
+        if (!activeToken || !choice) return;
+        const text = taskInput.text || "";
+        const before = text.slice(0, activeToken.start);
+        const after = text.slice(activeToken.end);
+        const spacer = (after.length > 0 && after.charAt(0) === " ") ? "" : " ";
+        taskInput.text = before + choice + spacer + after;
+        taskInput.cursorPosition = before.length + choice.length + spacer.length;
+        acIndex = 0;
+        taskInput.forceActiveFocus();
+    }
+
+    // Vim-style Ctrl+W: delete previous word before cursor.
+    function deleteWordBack(field) {
+        const text = field.text || "";
+        const pos = field.cursorPosition;
+        if (pos <= 0) return;
+        let i = pos;
+        while (i > 0 && /\s/.test(text.charAt(i - 1))) i--;
+        while (i > 0 && !/\s/.test(text.charAt(i - 1))) i--;
+        field.text = text.slice(0, i) + text.slice(pos);
+        field.cursorPosition = i;
+    }
+
+    // Vim-style Ctrl+U: delete to start of current line.
+    function deleteToLineStart(field) {
+        const text = field.text || "";
+        const pos = field.cursorPosition;
+        if (pos <= 0) return;
+        const nl = text.lastIndexOf("\n", pos - 1);
+        const start = nl >= 0 ? nl + 1 : 0;
+        field.text = text.slice(0, start) + text.slice(pos);
+        field.cursorPosition = start;
+    }
 
     function takeFocus() {
         taskInput.forceActiveFocus();
@@ -18,7 +113,7 @@ ColumnLayout {
     function submit() {
         const text = taskInput.text.trim();
         if (!text || TodoHubState.busy) return;
-        TodoHubState.addTask(text, panel.owner, panel.prepMode);
+        TodoHubState.addTask(text, notesInput.text, panel.owner, panel.prepMode);
     }
 
     function formatDue(iso) {
@@ -33,7 +128,7 @@ ColumnLayout {
         if (s === "ready") return "T3 Ready";
         if (s === "prepping" || s === "pending") return "Prepping...";
         if (s === "working") return "Working";
-        if (s === "failed") return "T3 Failed";
+        if (s === "failed") return "Retry T3";
         return todo.t3_thread_url ? "Open T3" : "Start T3";
     }
 
@@ -43,19 +138,20 @@ ColumnLayout {
         target: TodoHubState
         function onCreated() {
             taskInput.text = "";
+            notesInput.text = "";
             if (panel.visible) taskInput.forceActiveFocus();
         }
     }
 
     Masthead {}
 
-    // Quick-capture input line
+    // Quick-capture title input
     Controls.TextField {
         id: taskInput
         Layout.fillWidth: true
         implicitHeight: 42
         maximumLength: 300
-        placeholderText: "New task... (@dan, @draft, @2pm 45m, !p0, #personal)"
+        placeholderText: "New task... (#tag, @dan/@2pm/@draft, !p0-p3, Tab completes)"
         color: Theme.text
         placeholderTextColor: Theme.muted
         font { family: Theme.serif; weight: Theme.weight; pixelSize: 16 }
@@ -64,13 +160,137 @@ ColumnLayout {
         selectionColor: Theme.secondary
         selectedTextColor: Theme.text
         enabled: !TodoHubState.busy
-        onAccepted: panel.submit()
+        Keys.onPressed: (event) => {
+            if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_W) {
+                panel.deleteWordBack(taskInput);
+                event.accepted = true;
+                return;
+            }
+            if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_U) {
+                panel.deleteToLineStart(taskInput);
+                event.accepted = true;
+                return;
+            }
+            if (panel.completions.length > 0) {
+                if (event.key === Qt.Key_Tab) {
+                    panel.applyCompletion(panel.completions[panel.acIndex] || panel.completions[0]);
+                    event.accepted = true;
+                    return;
+                }
+                if (event.key === Qt.Key_Right && taskInput.cursorPosition === taskInput.text.length) {
+                    panel.acIndex = (panel.acIndex + 1) % panel.completions.length;
+                    event.accepted = true;
+                    return;
+                }
+                if (event.key === Qt.Key_Down) {
+                    panel.acIndex = (panel.acIndex + 1) % panel.completions.length;
+                    event.accepted = true;
+                    return;
+                }
+                if (event.key === Qt.Key_Up) {
+                    panel.acIndex = (panel.acIndex - 1 + panel.completions.length) % panel.completions.length;
+                    event.accepted = true;
+                    return;
+                }
+            }
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                if (event.modifiers & Qt.ShiftModifier) {
+                    notesInput.forceActiveFocus();
+                    event.accepted = true;
+                    return;
+                }
+                panel.submit();
+                event.accepted = true;
+                return;
+            }
+            if (event.key === Qt.Key_Down && panel.completions.length === 0) {
+                notesInput.forceActiveFocus();
+                event.accepted = true;
+                return;
+            }
+            if (event.key === Qt.Key_Escape) {
+                Desktop.closeLauncher();
+                event.accepted = true;
+            }
+        }
         background: Rectangle {
             color: Theme.sunken
             Rectangle {
                 anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
                 height: 1
                 color: taskInput.activeFocus ? Theme.text : Theme.rule
+            }
+        }
+    }
+
+    // Inline autocomplete strip for #tags, @mentions/@times/@modes, !priorities
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 6
+        visible: panel.completions.length > 0
+        Caption { text: "Tab:" }
+        Repeater {
+            model: panel.completions
+            delegate: Choice {
+                required property string modelData
+                required property int index
+                text: modelData
+                active: index === panel.acIndex
+                onClicked: panel.applyCompletion(modelData)
+            }
+        }
+        Item { Layout.fillWidth: true }
+    }
+
+    // Optional description / notes input
+    Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: Math.max(46, Math.min(96, notesInput.contentHeight + 16))
+        color: Theme.sunken
+        border.width: 1
+        border.color: notesInput.activeFocus ? Theme.text : Theme.rule
+
+        Controls.TextArea {
+            id: notesInput
+            anchors.fill: parent
+            placeholderText: "Description / context (optional, Ctrl+Enter to create, Ctrl+W deletes word)"
+            color: Theme.text
+            placeholderTextColor: Theme.muted
+            font { family: Theme.serif; weight: Theme.weight; pixelSize: 14 }
+            wrapMode: TextEdit.Wrap
+            leftPadding: 12
+            rightPadding: 12
+            topPadding: 8
+            bottomPadding: 8
+            selectionColor: Theme.secondary
+            selectedTextColor: Theme.text
+            enabled: !TodoHubState.busy
+            background: null
+            Keys.onPressed: (event) => {
+                if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_W) {
+                    panel.deleteWordBack(notesInput);
+                    event.accepted = true;
+                    return;
+                }
+                if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_U) {
+                    panel.deleteToLineStart(notesInput);
+                    event.accepted = true;
+                    return;
+                }
+                if ((event.modifiers & Qt.ControlModifier) && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                    panel.submit();
+                    event.accepted = true;
+                    return;
+                }
+                if (event.key === Qt.Key_Up && notesInput.cursorPosition === 0) {
+                    taskInput.forceActiveFocus();
+                    event.accepted = true;
+                    return;
+                }
+                if (event.key === Qt.Key_Escape) {
+                    Desktop.closeLauncher();
+                    event.accepted = true;
+                }
             }
         }
     }
@@ -221,6 +441,17 @@ ColumnLayout {
                                 visible: Boolean(modelData.due_at)
                                 text: panel.formatDue(modelData.due_at)
                             }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            visible: Boolean(modelData.notes && modelData.notes.trim() !== "")
+                            text: modelData.notes || ""
+                            color: Theme.muted
+                            font { family: Theme.serif; weight: Theme.weight; pixelSize: 13 }
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
                         }
 
                         RowLayout {

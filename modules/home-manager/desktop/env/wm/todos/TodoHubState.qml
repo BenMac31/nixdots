@@ -37,7 +37,7 @@ QtObject {
         refresh(false);
     }
 
-    function addTask(rawText, owner, prepMode) {
+    function addTask(rawText, notes, owner, prepMode) {
         const text = (rawText || "").trim();
         if (!text || mutator.running) return;
         root.busy = true;
@@ -54,6 +54,10 @@ QtObject {
             args.push("--draft");
         } else if (prepMode === "none" && text.toLowerCase().indexOf("@no-session") < 0) {
             args.push("--no-session");
+        }
+        const cleanNotes = (notes || "").trim();
+        if (cleanNotes !== "") {
+            args.push("--notes", cleanNotes);
         }
         args.push(text);
         mutator.actionKind = "add";
