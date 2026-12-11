@@ -743,6 +743,7 @@ def main() -> int:
         wifi_bucket = f"aw-watcher-wifi_{hostname}"
         last_pushed_bssid = ""
         last_push_ts = 0.0
+        last_work_hb_ts = 0.0
         while RUNNING:
             try:
                 if not sleep_watcher.is_sleeping():
@@ -761,6 +762,16 @@ def main() -> int:
                                     last_push_ts = now_ts
                                 except Exception:
                                     pass
+                    if (now_ts - last_work_hb_ts) >= 60.0:
+                        try:
+                            import wake_guard_client
+                            wake_guard_client.push_desktop_heartbeat(
+                                hostname=hostname,
+                                aw_url=f"http://{args.host}:{args.port}",
+                            )
+                            last_work_hb_ts = now_ts
+                        except Exception:
+                            pass
                     mobile_sync.sync_from_hub(aw_client=aw, hostname=hostname)
             except Exception:
                 pass

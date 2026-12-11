@@ -22,6 +22,7 @@ let
     cp ${./meds_pk.py} $out/meds_pk.py
     cp ${./mobile_sync.py} $out/mobile_sync.py
     cp ${./mobile_analytics.py} $out/mobile_analytics.py
+    cp ${./wake_guard_client.py} $out/wake_guard_client.py
   '';
 
   checkinUrl = "https://xiaserver.prairiedog-galaxy.ts.net/checkin";
@@ -46,6 +47,20 @@ let
   telemMcpPkg = pkgs.writeShellScriptBin "telem-mcp" ''
     export TELEM_BIN="${telemPkg}/bin/telem"
     exec ${lib.getExe python} ${./mcp_server.py} "$@"
+  '';
+
+  wakeGuardPkg = pkgs.writeShellScriptBin "wake-guard" ''
+    export PYTHONPATH="${telemLibDir}''${PYTHONPATH:+:$PYTHONPATH}"
+    export PATH="${pkgs.qrencode}/bin:${pkgs.coreutils}/bin:''${PATH:-/run/current-system/sw/bin}"
+    export TELEM_AW_HOST="''${TELEM_AW_HOST:-127.0.0.1}"
+    export TELEM_AW_PORT="''${TELEM_AW_PORT:-${toString cfg.port}}"
+    export TELEM_HUB_URL="''${TELEM_HUB_URL:-${cfg.hubUrl}}"
+    export TELEM_HUB_TOKEN_FILE="''${TELEM_HUB_TOKEN_FILE:-${hubTokenPath}}"
+    exec ${lib.getExe python} ${telemLibDir}/wake_guard_client.py "$@"
+  '';
+
+  wakeQrPkg = pkgs.writeShellScriptBin "wake-qr" ''
+    exec ${wakeGuardPkg}/bin/wake-guard qr "$@"
   '';
 
   telemMarkMenuPkg = pkgs.writeShellScriptBin "telem-mark-menu" ''
@@ -216,9 +231,12 @@ in
     home.packages = [
       pkgs.aw-server-rust
       pkgs.awatcher
+      pkgs.qrencode
       telemPkg
       telemMcpPkg
       telemMarkMenuPkg
+      wakeGuardPkg
+      wakeQrPkg
     ];
 
     browser.extensions = lib.mkIf (config.browser.enable && cfg.browserExtension) {

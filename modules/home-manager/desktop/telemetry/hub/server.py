@@ -33,6 +33,7 @@ from typing import Any
 
 import pk_summary
 import venues
+import wake_guard
 
 
 VERSION = "1.0.0"
@@ -67,15 +68,68 @@ def _parse_ts(val: Any, default: float | None = None) -> float:
 
 
 class TelemHubStore:
-    def __init__(self, db_path: str | Path, allow_osm: bool = True):
+    def __init__(self, db_path: str | Path, allow_osm: bool = True, enable_wake_guard: bool = True):
         self.db_path = Path(db_path)
         self.allow_osm = allow_osm
         self.conn = venues.init_db(self.db_path)
+        wake_guard.init_schema(self.conn)
+        self.alarm_client = wake_guard.CommsHubAlarmClient()
         self._lock = threading.RLock()
         self._recompute_q: queue.Queue[tuple[float, float]] = queue.Queue()
         self._stop_evt = threading.Event()
         self._worker = threading.Thread(target=self._recompute_loop, daemon=True)
         self._worker.start()
+        self._wake_guard_worker: threading.Thread | None = None
+        if enable_wake_guard:
+            self._wake_guard_worker = threading.Thread(target=self._wake_guard_loop, daemon=True)
+            self._wake_guard_worker.start()
+
+    def _wake_guard_loop(self) -> None:
+        while not self._stop_evt.is_set():
+            try:
+                with self._lock:
+                    wake_guard.evaluate_checkpoints(
+                        self.conn,
+                        time.time(),
+                        self.alarm_client.raise_window,
+                        self.alarm_client.resolve_window,
+                    )
+            except Exception as exc:
+                print(f"[telem-hub] wake-guard error: {exc}", file=sys.stderr, flush=True)
+            self._stop_evt.wait(30.0)
+
+    def ingest_desktop_heartbeat(self, body: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            return wake_guard.record_heartbeat(
+                self.conn,
+                body,
+                now_ts=time.time(),
+                resolve_alarm_fn=self.alarm_client.resolve_window,
+            )
+
+    def get_wake_guard_status(self) -> dict[str, Any]:
+        with self._lock:
+            return wake_guard.get_status(self.conn, now_ts=time.time())
+
+    def update_wake_guard_config(self, body: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            wake_guard.update_config(self.conn, body)
+            return wake_guard.get_status(self.conn, now_ts=time.time())
+
+    def trigger_wake_guard_test(self) -> dict[str, Any]:
+        with self._lock:
+            cfg = wake_guard.get_config(self.conn)
+            ts = int(time.time())
+            wid = f"win_alarm_wake-guard_test_{ts}"
+            payload = wake_guard.build_alarm_payload(cfg, f"test@{ts}")
+            ok = self.alarm_client.raise_window(
+                wid,
+                "Wake Guard test alarm",
+                "Scan your laptop wake QR code to stop",
+                "Test alarm from telem-hub Wake Guard. Scan your laptop QR code (or log work) to dismiss.",
+                payload,
+            )
+            return {"ok": ok, "window_id": wid, "challenge": payload.get("challengeKind")}
 
     def close(self) -> None:
         self._stop_evt.set()
@@ -731,6 +785,10 @@ def make_handler(store: TelemHubStore, token: str, ingest_only: bool = False):
                 self._send_json(200, store.query_day_summary(day_key))
                 return
 
+            if path == "/api/v1/wake-guard/status":
+                self._send_json(200, store.get_wake_guard_status())
+                return
+
             self._send_json(404, {"error": "not_found"})
 
         def do_POST(self) -> None:
@@ -766,6 +824,16 @@ def make_handler(store: TelemHubStore, token: str, ingest_only: bool = False):
                 if path == "/api/v1/laptop/wifi":
                     self._send_json(200, store.ingest_laptop_wifi(body))
                     return
+                if path == "/api/v1/desktop/heartbeat":
+                    self._send_json(200, store.ingest_desktop_heartbeat(body))
+                    return
+                if path == "/api/v1/wake-guard/config":
+                    self._send_json(200, store.update_wake_guard_config(body))
+                    return
+                if path == "/api/v1/wake-guard/test":
+                    res = store.trigger_wake_guard_test()
+                    self._send_json(200 if res.get("ok") else 502, res)
+                    return
                 if path == "/api/v1/places":
                     pl = store.upsert_place(body)
                     self._send_json(200, {"ok": True, "place": pl})
@@ -792,6 +860,26 @@ def make_handler(store: TelemHubStore, token: str, ingest_only: bool = False):
                 self._send_json(400, {"error": str(exc)})
             except Exception as exc:
                 self._send_json(500, {"error": str(exc)})
+
+        def do_PUT(self) -> None:
+            if ingest_only:
+                self._send_json(404, {"error": "not_found"})
+                return
+            parsed = urllib.parse.urlsplit(self.path)
+            path = parsed.path.rstrip("/") or "/"
+            qs = urllib.parse.parse_qs(parsed.query)
+            if not _check_auth(self.headers, qs, token, allow_query_token=False):
+                self._send_json(401, {"error": "unauthorized"})
+                return
+            try:
+                body = self._read_json()
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            if path == "/api/v1/wake-guard/config":
+                self._send_json(200, store.update_wake_guard_config(body))
+                return
+            self._send_json(404, {"error": "not_found"})
 
         def do_DELETE(self) -> None:
             if ingest_only:
