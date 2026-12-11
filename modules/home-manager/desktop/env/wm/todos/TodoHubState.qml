@@ -22,6 +22,8 @@ QtObject {
         let args = [todoBin, "ls", "--json"];
         if (filterFounder === "blocked") {
             args.push("--all", "--blocked");
+        } else if (filterFounder === "deferred") {
+            args.push("--all", "--deferred");
         } else if (filterFounder === "all") {
             args.push("--all");
         } else if (filterFounder === "dan") {
@@ -97,9 +99,41 @@ QtObject {
         mutator.running = true;
     }
 
-    function openSession(todoId) {
+    function deferTask(todoId, when) {
+        if (!todoId || !when || mutator.running) return;
+        root.busy = true;
+        root.error = "";
+        root.statusMessage = "Deferring task (" + when + ")...";
+        mutator.actionKind = "defer";
+        mutator.command = [todoBin, "defer", "--json", todoId, when];
+        mutator.running = true;
+    }
+
+    function wakeTask(todoId) {
+        if (!todoId || mutator.running) return;
+        root.busy = true;
+        root.error = "";
+        root.statusMessage = "Waking task...";
+        mutator.actionKind = "wake";
+        mutator.command = [todoBin, "wake", "--json", todoId];
+        mutator.running = true;
+    }
+
+    function spawnAgent(todoId) {
+        if (!todoId || mutator.running) return;
+        root.busy = true;
+        root.error = "";
+        root.statusMessage = "Spawning & tagging another T3 Code agent...";
+        mutator.actionKind = "spawn";
+        mutator.command = [todoBin, "spawn", "--json", todoId];
+        mutator.running = true;
+    }
+
+    function openSession(todoId, threadId) {
         if (!todoId) return;
-        Desktop.run([todoBin, "open", todoId]);
+        let cmd = [todoBin, "open", todoId];
+        if (threadId) cmd.push("--thread", threadId);
+        Desktop.run(cmd);
         Desktop.closeLauncher();
     }
 
@@ -167,6 +201,12 @@ QtObject {
                             root.statusMessage = unb > 0 ? ("Marked done (unblocked " + unb + " task" + (unb === 1 ? "" : "s") + ").") : "Marked done.";
                         } else if (mutator.actionKind === "assign") {
                             root.statusMessage = "Sent to Dan (xiaserver/checkin).";
+                        } else if (mutator.actionKind === "defer") {
+                            root.statusMessage = "Deferred task & updated Calendar.";
+                        } else if (mutator.actionKind === "wake") {
+                            root.statusMessage = "Task back in open queue.";
+                        } else if (mutator.actionKind === "spawn") {
+                            root.statusMessage = "Spawned & tagged new T3 Code agent.";
                         }
                         root.refresh(false);
                     }

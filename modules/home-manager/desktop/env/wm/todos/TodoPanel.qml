@@ -10,6 +10,7 @@ ColumnLayout {
     property string owner: "ben"        // "ben" | "dan"
     property string prepMode: "plan"    // "plan" | "draft" | "none"
     property string dueToken: ""        // "", "@eod", "@tomorrow", "@fri", "@in2h"
+    property string deferOpenId: ""     // todo id whose inline defer strip is expanded
     property int acIndex: 0
 
     readonly property var defaultTags: [
@@ -438,6 +439,11 @@ ColumnLayout {
             onClicked: TodoHubState.setFilter("blocked")
         }
         Choice {
+            text: "Deferred"
+            active: TodoHubState.filterFounder === "deferred"
+            onClicked: TodoHubState.setFilter("deferred")
+        }
+        Choice {
             text: "Both"
             active: TodoHubState.filterFounder === "all"
             onClicked: TodoHubState.setFilter("all")
@@ -511,6 +517,16 @@ ColumnLayout {
                                 text: "@" + modelData.owner
                             }
                             Caption {
+                                visible: Boolean(modelData.claimed_by)
+                                text: "claimed:" + (modelData.claimed_by || "")
+                                color: Theme.accent
+                            }
+                            Caption {
+                                visible: Boolean(modelData.calendar_event_id)
+                                text: "Cal"
+                                color: Theme.accent
+                            }
+                            Caption {
                                 visible: Boolean(modelData.due_at)
                                 text: panel.formatDue(modelData.due_at)
                                 color: panel.dueColor(modelData.due_at)
@@ -544,6 +560,48 @@ ColumnLayout {
                             elide: Text.ElideRight
                         }
 
+                        // Multi-agent T3 Code thread chips
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            visible: Boolean(modelData.t3_threads && modelData.t3_threads.length > 0)
+                            Repeater {
+                                model: modelData.t3_threads || []
+                                delegate: Action {
+                                    required property var modelData
+                                    text: (modelData.label || modelData.role || "T3") + ": " + (modelData.status || "open")
+                                    active: modelData.status === "ready" || modelData.status === "working"
+                                    onClicked: TodoHubState.openSession(rowCol.parent.modelData.id, modelData.thread_id)
+                                }
+                            }
+                        }
+
+                        // Inline quick-defer strip
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            visible: panel.deferOpenId === modelData.id
+                            Caption { text: "Defer:" }
+                            Repeater {
+                                model: [
+                                    { label: "+2h", val: "@in2h" },
+                                    { label: "Tomorrow", val: "@tomorrow" },
+                                    { label: "Fri", val: "@fri" },
+                                    { label: "Next Mon", val: "@mon" }
+                                ]
+                                delegate: Choice {
+                                    required property var modelData
+                                    text: modelData.label
+                                    onClicked: {
+                                        const tid = panel.deferOpenId;
+                                        panel.deferOpenId = "";
+                                        TodoHubState.deferTask(tid, modelData.val);
+                                    }
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 6
@@ -565,10 +623,30 @@ ColumnLayout {
                                 onClicked: panel.chainAfter(modelData.id)
                             }
                             Action {
+                                visible: modelData.status === "open"
+                                text: "+ Agent"
+                                enabled: !TodoHubState.busy
+                                onClicked: TodoHubState.spawnAgent(modelData.id)
+                            }
+                            Action {
+                                visible: !(modelData.t3_threads && modelData.t3_threads.length > 0)
                                 text: panel.t3Badge(modelData)
                                 active: modelData.t3_status === "ready"
                                 enabled: modelData.status !== "blocked"
-                                onClicked: TodoHubState.openSession(modelData.id)
+                                onClicked: TodoHubState.openSession(modelData.id, "")
+                            }
+                            Action {
+                                visible: modelData.status === "snoozed"
+                                text: "Wake"
+                                active: true
+                                enabled: !TodoHubState.busy
+                                onClicked: TodoHubState.wakeTask(modelData.id)
+                            }
+                            Action {
+                                visible: modelData.status === "open"
+                                text: "Defer"
+                                enabled: !TodoHubState.busy
+                                onClicked: panel.deferOpenId = (panel.deferOpenId === modelData.id ? "" : modelData.id)
                             }
                             Action {
                                 visible: modelData.owner !== "dan"
