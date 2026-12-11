@@ -15,7 +15,16 @@ QtObject {
 
     readonly property string todoBin: "/home/greencheetah/.local/bin/todo"
 
+    // Ben's open tasks whatever filter the panel is on, for the desktop
+    // column's Tasks tab. Read with every refresh here (so a capture, a done
+    // or a hand-off shows there at once) and once a minute besides.
+    property var benTodos: []
+    function refreshBen() {
+        if (!benLoader.running) benLoader.running = true;
+    }
+
     function refresh(syncFirst) {
+        refreshBen();
         if (loader.running) return;
         root.loading = true;
         root.error = "";
@@ -157,6 +166,25 @@ QtObject {
             root.loading = false;
             if (code !== 0 && !root.error) root.error = "Todo refresh failed (exit " + code + ").";
         }
+    }
+
+    property Process benLoader: Process {
+        command: [root.todoBin, "ls", "--json", "--ben"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const data = JSON.parse(text || "{}");
+                    if (Array.isArray(data.todos)) root.benTodos = data.todos;
+                } catch (e) {}
+            }
+        }
+    }
+    property Timer benPoll: Timer {
+        interval: 60000
+        repeat: true
+        running: true
+        triggeredOnStart: true
+        onTriggered: root.refreshBen()
     }
 
     property Process syncer: Process {

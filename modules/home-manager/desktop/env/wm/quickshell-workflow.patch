@@ -1,0 +1,99 @@
+--- a/Bar.qml
++++ b/Bar.qml
+@@ -162,6 +162,61 @@
+             }
+         }
+ 
++        // The workday's instruments, each a word and a figure from WorkflowState's
++        // live feed and each parted by a hairline: customer CI only while it is
++        // in alert, the day's KPIs or the gate's override, a meeting inside the
++        // next 45 minutes, T3 Code threads waiting, and the dose window.
++        Stat {
++            id: ciStat
++            visible: WorkflowState.ciShown
++            name: "ci"
++            value: WorkflowState.ciValue
++            valueInk: Theme.error
++            tip: WorkflowState.ciTip
++            onClicked: WorkflowState.openCi()
++        }
++        Stop { visible: ciStat.visible }
++        Stat {
++            id: kpiStat
++            visible: WorkflowState.kpiShown
++            name: WorkflowState.kpiName
++            value: WorkflowState.kpiValue
++            valueInk: WorkflowState.kpiInk
++            tip: WorkflowState.kpiTip
++            onClicked: WorkflowState.openCheckin()
++        }
++        Stop { visible: kpiStat.visible }
++        Stat {
++            id: nextStat
++            visible: WorkflowState.nextShown
++            name: "next"
++            value: WorkflowState.nextValue
++            valueWidth: bar.width > 1500 ? 220 : 120
++            valueInk: WorkflowState.nextInk
++            tip: WorkflowState.nextTip
++            onClicked: WorkflowState.openGrail()
++        }
++        Stop { visible: nextStat.visible }
++        Stat {
++            id: t3Stat
++            visible: WorkflowState.t3Shown
++            name: "t3"
++            value: WorkflowState.t3Value
++            valueInk: WorkflowState.t3Ink
++            tip: WorkflowState.t3Tip
++            onClicked: WorkflowState.focusT3()
++        }
++        Stop { visible: t3Stat.visible }
++        Stat {
++            id: pkStat
++            visible: WorkflowState.pkShown
++            name: "pk"
++            value: WorkflowState.pkValue
++            valueInk: WorkflowState.pkInk
++            tip: WorkflowState.pkTip
++        }
++        Stop { visible: pkStat.visible }
++
+         Stat {
+             visible: bar.player !== null && bar.width > 1000
+             name: bar.player && bar.player.playbackState === MprisPlaybackState.Playing ? "playing" : "paused"
+--- a/shell.qml
++++ b/shell.qml
+@@ -31,9 +31,9 @@
+                     active: Desktop.hoverRevealEnabled
+                     Overview { screen: monitor.modelData; besideColumns: monitor.showCompany }
+                 }
+-                CompanyPanel {
++                // The left column is the day's work (TodayPanel), in the company board's place.
++                TodayPanel {
+                     screen: modelData
+-                    company: true
+                     visible: monitor.showCompany
+                 }
+                 CompanyPanel {
+@@ -48,7 +48,7 @@
+                 }
+                 LazyLoader {
+                     active: SidebarState.enabled && Desktop.widgetsVisible && monitor.widgetScreen
+-                    Sidebar { screen: monitor.modelData }
++                    ActionableQueues { screen: monitor.modelData }
+                 }
+                 LazyLoader {
+                     active: !SidebarState.enabled
+--- a/qmldir
++++ b/qmldir
+@@ -61,2 +61,9 @@
+ singleton TodoHubState 1.0 TodoHubState.qml
+ TodoPanel 1.0 TodoPanel.qml
++singleton WorkflowState 1.0 WorkflowState.qml
++WorkflowMono 1.0 WorkflowMono.qml
++WorkflowBadge 1.0 WorkflowBadge.qml
++WorkflowHead 1.0 WorkflowHead.qml
++WorkflowPk 1.0 WorkflowPk.qml
++TodayPanel 1.0 TodayPanel.qml
++ActionableQueues 1.0 ActionableQueues.qml
