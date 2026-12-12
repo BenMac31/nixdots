@@ -82,8 +82,8 @@ in
     systemd.user.timers.graphide-todo-prep = {
       Unit.Description = "Poll xiaserver/checkin todos for T3 Code auto-prep";
       Timer = {
-        OnBootSec = "30s";
-        OnUnitActiveSec = "60s";
+        OnBootSec = "20s";
+        OnUnitActiveSec = "20s";
         Unit = "graphide-todo-prep.service";
       };
       Install.WantedBy = [ "timers.target" ];

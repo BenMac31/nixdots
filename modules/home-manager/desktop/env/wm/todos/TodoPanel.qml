@@ -11,6 +11,7 @@ ColumnLayout {
     property string prepMode: "plan"    // "plan" | "draft" | "none"
     property string dueToken: ""        // "", "@eod", "@tomorrow", "@fri", "@in2h"
     property string deferOpenId: ""     // todo id whose inline defer strip is expanded
+    property string doneOpenId: ""      // todo id whose inline done/handoff strip is expanded
     property int acIndex: 0
 
     readonly property var defaultTags: [
@@ -444,13 +445,20 @@ ColumnLayout {
             onClicked: TodoHubState.setFilter("deferred")
         }
         Choice {
+            text: "Delivered"
+            active: TodoHubState.filterFounder === "delivered"
+            onClicked: TodoHubState.setFilter("delivered")
+        }
+        Choice {
             text: "Both"
             active: TodoHubState.filterFounder === "all"
             onClicked: TodoHubState.setFilter("all")
         }
         Item { Layout.fillWidth: true }
         Caption {
-            text: TodoHubState.loading ? "Refreshing..." : (TodoHubState.todos.length + " open")
+            text: TodoHubState.loading
+                ? "Refreshing..."
+                : (TodoHubState.todos.length + (TodoHubState.filterFounder === "delivered" ? " delivered" : " open"))
         }
         Action {
             text: "Refresh"
@@ -560,6 +568,67 @@ ColumnLayout {
                             elide: Text.ElideRight
                         }
 
+                        // Structured handoff details (completed / remaining / blockers / deliverables)
+                        Caption {
+                            Layout.fillWidth: true
+                            visible: Boolean(modelData.completed && modelData.completed.length > 0)
+                            text: "Done: " + (modelData.completed || []).join("; ")
+                            color: Theme.accent
+                            elide: Text.ElideRight
+                        }
+                        Caption {
+                            Layout.fillWidth: true
+                            visible: Boolean(modelData.remaining && modelData.remaining.length > 0)
+                            text: "Left: " + (modelData.remaining || []).join("; ")
+                            color: Theme.text
+                            elide: Text.ElideRight
+                        }
+                        Caption {
+                            Layout.fillWidth: true
+                            visible: Boolean(modelData.blockers && modelData.blockers.length > 0)
+                            text: "Blocker: " + (modelData.blockers || []).join("; ")
+                            color: Theme.danger
+                            elide: Text.ElideRight
+                        }
+                        Caption {
+                            Layout.fillWidth: true
+                            visible: Boolean(modelData.completion_note && !(modelData.completed && modelData.completed.length > 0) && !(modelData.remaining && modelData.remaining.length > 0))
+                            text: "Note: " + (modelData.completion_note || "")
+                            color: Theme.muted
+                            elide: Text.ElideRight
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            visible: Boolean(modelData.deliverables && modelData.deliverables.length > 0)
+                            Repeater {
+                                model: modelData.deliverables || []
+                                delegate: Action {
+                                    required property var modelData
+                                    text: "[" + (modelData.kind || "doc") + "] " + (modelData.title || modelData.url || "Link")
+                                    active: true
+                                    enabled: Boolean(modelData.url)
+                                    onClicked: TodoHubState.openUrl(modelData.url)
+                                }
+                            }
+                        }
+                        Caption {
+                            Layout.fillWidth: true
+                            visible: {
+                                const ws = modelData.waiters || [];
+                                for (let i = 0; i < ws.length; i++) {
+                                    if (ws[i] && !ws[i].fired_at) return true;
+                                }
+                                return false;
+                            }
+                            text: {
+                                const ws = (modelData.waiters || []).filter(w => w && !w.fired_at);
+                                return "Waiting chats (" + ws.length + "): " + ws.map(w => w.label || w.t3_thread_id || w.t3_project || w.id).join(", ");
+                            }
+                            color: Theme.accent
+                            elide: Text.ElideRight
+                        }
+
                         // Multi-agent T3 Code thread chips
                         Flow {
                             Layout.fillWidth: true
@@ -600,6 +669,99 @@ ColumnLayout {
                                 }
                             }
                             Item { Layout.fillWidth: true }
+                        }
+
+                        // Inline structured Done / Handoff strip
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            visible: panel.doneOpenId === modelData.id
+
+                            Controls.TextField {
+                                id: doneCompletedInput
+                                Layout.fillWidth: true
+                                implicitHeight: 32
+                                placeholderText: "What was completed? (optional)"
+                                color: Theme.text
+                                placeholderTextColor: Theme.muted
+                                font { family: Theme.serif; weight: Theme.weight; pixelSize: 13 }
+                                leftPadding: 8
+                                rightPadding: 8
+                                background: Rectangle { color: Theme.bg; border.width: 1; border.color: doneCompletedInput.activeFocus ? Theme.accent : Theme.rule }
+                            }
+                            Controls.TextField {
+                                id: doneRemainingInput
+                                Layout.fillWidth: true
+                                implicitHeight: 32
+                                placeholderText: "What still needs to be done? (optional)"
+                                color: Theme.text
+                                placeholderTextColor: Theme.muted
+                                font { family: Theme.serif; weight: Theme.weight; pixelSize: 13 }
+                                leftPadding: 8
+                                rightPadding: 8
+                                background: Rectangle { color: Theme.bg; border.width: 1; border.color: doneRemainingInput.activeFocus ? Theme.accent : Theme.rule }
+                            }
+                            Controls.TextField {
+                                id: doneDocInput
+                                Layout.fillWidth: true
+                                implicitHeight: 32
+                                placeholderText: "Deliverable link: Spacesheep, PR, doc URL (optional)"
+                                color: Theme.text
+                                placeholderTextColor: Theme.muted
+                                font { family: Theme.serif; weight: Theme.weight; pixelSize: 13 }
+                                leftPadding: 8
+                                rightPadding: 8
+                                background: Rectangle { color: Theme.bg; border.width: 1; border.color: doneDocInput.activeFocus ? Theme.accent : Theme.rule }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Action {
+                                    text: "Save Done"
+                                    active: true
+                                    enabled: !TodoHubState.busy
+                                    onClicked: {
+                                        const tid = modelData.id;
+                                        const opts = { completed: doneCompletedInput.text, remaining: doneRemainingInput.text, docUrl: doneDocInput.text };
+                                        doneCompletedInput.text = "";
+                                        doneRemainingInput.text = "";
+                                        doneDocInput.text = "";
+                                        panel.doneOpenId = "";
+                                        TodoHubState.markDone(tid, opts);
+                                    }
+                                }
+                                Action {
+                                    text: "Done + -> Dan"
+                                    enabled: !TodoHubState.busy
+                                    onClicked: {
+                                        const tid = modelData.id;
+                                        const opts = { completed: doneCompletedInput.text, remaining: doneRemainingInput.text, docUrl: doneDocInput.text, handoffTo: "dan" };
+                                        doneCompletedInput.text = "";
+                                        doneRemainingInput.text = "";
+                                        doneDocInput.text = "";
+                                        panel.doneOpenId = "";
+                                        TodoHubState.markDone(tid, opts);
+                                    }
+                                }
+                                Action {
+                                    text: "Done + -> Ben"
+                                    enabled: !TodoHubState.busy
+                                    onClicked: {
+                                        const tid = modelData.id;
+                                        const opts = { completed: doneCompletedInput.text, remaining: doneRemainingInput.text, docUrl: doneDocInput.text, handoffTo: "ben" };
+                                        doneCompletedInput.text = "";
+                                        doneRemainingInput.text = "";
+                                        doneDocInput.text = "";
+                                        panel.doneOpenId = "";
+                                        TodoHubState.markDone(tid, opts);
+                                    }
+                                }
+                                Item { Layout.fillWidth: true }
+                                Action {
+                                    text: "Cancel"
+                                    onClicked: panel.doneOpenId = ""
+                                }
+                            }
                         }
 
                         RowLayout {
@@ -646,15 +808,29 @@ ColumnLayout {
                                 visible: modelData.status === "open"
                                 text: "Defer"
                                 enabled: !TodoHubState.busy
-                                onClicked: panel.deferOpenId = (panel.deferOpenId === modelData.id ? "" : modelData.id)
+                                onClicked: {
+                                    panel.doneOpenId = "";
+                                    panel.deferOpenId = (panel.deferOpenId === modelData.id ? "" : modelData.id);
+                                }
                             }
                             Action {
-                                visible: modelData.owner !== "dan"
+                                visible: modelData.status !== "done" && modelData.owner !== "dan"
                                 text: "-> Dan"
                                 enabled: !TodoHubState.busy
                                 onClicked: TodoHubState.assignDan(modelData.id)
                             }
                             Action {
+                                visible: modelData.status !== "done"
+                                text: "Handoff"
+                                active: panel.doneOpenId === modelData.id
+                                enabled: !TodoHubState.busy
+                                onClicked: {
+                                    panel.deferOpenId = "";
+                                    panel.doneOpenId = (panel.doneOpenId === modelData.id ? "" : modelData.id);
+                                }
+                            }
+                            Action {
+                                visible: modelData.status !== "done"
                                 text: "Done"
                                 enabled: !TodoHubState.busy
                                 onClicked: TodoHubState.markDone(modelData.id)

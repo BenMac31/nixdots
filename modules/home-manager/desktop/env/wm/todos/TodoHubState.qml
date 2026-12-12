@@ -33,6 +33,8 @@ QtObject {
             args.push("--all", "--blocked");
         } else if (filterFounder === "deferred") {
             args.push("--all", "--deferred");
+        } else if (filterFounder === "delivered") {
+            args.push("--delivered");
         } else if (filterFounder === "all") {
             args.push("--all");
         } else if (filterFounder === "dan") {
@@ -88,14 +90,49 @@ QtObject {
         mutator.running = true;
     }
 
-    function markDone(todoId) {
+    function markDone(todoId, opts) {
         if (!todoId || mutator.running) return;
         root.busy = true;
         root.error = "";
-        root.statusMessage = "Completing task...";
+        const o = opts || {};
+        const handoffTo = (o.handoffTo || "").trim();
+        root.statusMessage = handoffTo
+            ? ("Completing & handing off to @" + handoffTo + "...")
+            : "Completing task...";
+        let args = [todoBin, "done", "--json"];
+        const pushLines = (flag, raw) => {
+            const txt = (raw || "").trim();
+            if (!txt) return;
+            const lines = txt.split(/\r?\n/);
+            for (let i = 0; i < lines.length; i++) {
+                const s = lines[i].trim().replace(/^[-*]\s+/, "");
+                if (s) args.push(flag, s);
+            }
+        };
+        pushLines("--completed", o.completed);
+        pushLines("--remaining", o.remaining);
+        pushLines("--blocker", o.blockers);
+        const docUrl = (o.docUrl || "").trim();
+        if (docUrl) {
+            args.push("--doc", docUrl);
+        }
+        const note = (o.note || "").trim();
+        if (note) {
+            args.push("--note", note);
+        }
+        if (handoffTo === "ben" || handoffTo === "dan") {
+            args.push("--handoff", handoffTo);
+        }
+        args.push(todoId);
         mutator.actionKind = "done";
-        mutator.command = [todoBin, "done", "--json", todoId];
+        mutator.command = args;
         mutator.running = true;
+    }
+
+    function openUrl(url) {
+        if (!url) return;
+        Desktop.run(["xdg-open", url]);
+        Desktop.closeLauncher();
     }
 
     function assignDan(todoId) {
@@ -226,7 +263,8 @@ QtObject {
                             root.created(data);
                         } else if (mutator.actionKind === "done") {
                             const unb = Array.isArray(data.unblocked) ? data.unblocked.length : 0;
-                            root.statusMessage = unb > 0 ? ("Marked done (unblocked " + unb + " task" + (unb === 1 ? "" : "s") + ").") : "Marked done.";
+                            const fup = data.followup_todo && data.followup_todo.owner ? (" Handed off to @" + data.followup_todo.owner + ".") : "";
+                            root.statusMessage = (unb > 0 ? ("Marked done (unblocked " + unb + " task" + (unb === 1 ? "" : "s") + ").") : "Marked done.") + fup;
                         } else if (mutator.actionKind === "assign") {
                             root.statusMessage = "Sent to Dan (xiaserver/checkin).";
                         } else if (mutator.actionKind === "defer") {
