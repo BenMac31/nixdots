@@ -112,6 +112,15 @@ class TelemHubStore:
         with self._lock:
             return wake_guard.get_status(self.conn, now_ts=time.time())
 
+    def wake_challenge(self) -> dict[str, str | None]:
+        # The phone can validate a scan offline without downloading the QR itself.
+        with self._lock:
+            cfg = wake_guard.get_config(self.conn)
+        code = str(cfg.get("wake_qr_code") or "").strip()
+        if not code or not cfg.get("require_qr_challenge"):
+            return {"sha256": None}
+        return {"sha256": hashlib.sha256(code.encode()).hexdigest()}
+
     def update_wake_guard_config(self, body: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             wake_guard.update_config(self.conn, body)
@@ -810,6 +819,10 @@ def make_handler(store: TelemHubStore, token: str, ingest_only: bool = False):
                 now = time.time()
                 day_key = (qs.get("date") or qs.get("day") or [pk_summary.waking_day_key(now)])[0].strip()
                 self._send_json(200, store.query_day_summary(day_key))
+                return
+
+            if path == "/api/v1/wake-guard/challenge":
+                self._send_json(200, store.wake_challenge())
                 return
 
             if path == "/api/v1/wake-guard/status":

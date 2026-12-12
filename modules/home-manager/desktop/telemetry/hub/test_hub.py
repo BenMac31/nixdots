@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import tempfile
 import threading
@@ -46,6 +47,17 @@ class TestVenuesAndServer(unittest.TestCase):
         req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
         with urllib.request.urlopen(req, timeout=5.0) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8"))
+
+    def test_wake_challenge(self):
+        path = "/api/v1/wake-guard/challenge"
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self._req("GET", path, headers={"Authorization": ""})
+        self.assertEqual(err.exception.code, 401)
+        self.assertEqual(self._req("GET", path), (200, {"sha256": None}))
+        self.store.update_wake_guard_config({"wake_qr_code": "laptop", "require_qr_challenge": True})
+        self.assertEqual(self._req("GET", path), (200, {"sha256": hashlib.sha256(b"laptop").hexdigest()}))
+        self.store.update_wake_guard_config({"require_qr_challenge": False})
+        self.assertEqual(self._req("GET", path), (200, {"sha256": None}))
 
     def test_auth_required(self):
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/v1/health")
