@@ -19,6 +19,7 @@ let
     cp ${./telem.py} $out/telem.py
     cp ${./triage.py} $out/triage.py
     cp ${./kpi_gate.py} $out/kpi_gate.py
+    cp ${./thread_attention.py} $out/thread_attention.py
     cp ${./meds_pk.py} $out/meds_pk.py
     cp ${./mobile_sync.py} $out/mobile_sync.py
     cp ${./mobile_analytics.py} $out/mobile_analytics.py
@@ -61,6 +62,70 @@ let
 
   wakeQrPkg = pkgs.writeShellScriptBin "wake-qr" ''
     exec ${wakeGuardPkg}/bin/wake-guard qr "$@"
+  '';
+
+  t3PriorityPkg = pkgs.writeShellScriptBin "t3-priority" ''
+    exec ${lib.getExe python} - "$@" <<'PY'
+import json, os, sys, urllib.request
+
+base = os.environ.get("T3_ATTENTION_URL", "http://127.0.0.1:5601").rstrip("/")
+args = sys.argv[1:]
+if not args or args[0] in ("-h", "--help"):
+    print("Usage: t3-priority <critical|high|normal|clear|bg|status> [args...] [--thread ID]")
+    sys.exit(0)
+
+tid = os.environ.get("T3CODE_THREAD_ID", "").strip()
+rest = []
+i = 0
+while i < len(args):
+    if args[i] in ("--thread", "-t") and i + 1 < len(args):
+        tid = args[i + 1].strip()
+        i += 2
+    else:
+        rest.append(args[i])
+        i += 1
+
+cmd = rest[0].lower()
+if cmd == "status":
+    with urllib.request.urlopen(f"{base}/api/thread-attention/state", timeout=4) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    if tid:
+        print(json.dumps(data.get("attention", {}).get(tid, {}), indent=2))
+    else:
+        attn = data.get("attention", {})
+        interesting = {k: v for k, v in attn.items() if v.get("priority") != "normal" or v.get("isBackground") or v.get("todo")}
+        print(json.dumps(interesting, indent=2))
+    sys.exit(0)
+
+if not tid:
+    sys.exit("t3-priority: pass --thread <id> or set $T3CODE_THREAD_ID")
+
+payload = {"threadId": tid, "source": "manual"}
+if cmd in ("critical", "crit"):
+    payload["priority"] = "critical"
+    if len(rest) > 1:
+        payload["reason"] = " ".join(rest[1:])[:240]
+elif cmd in ("clear", "clear_critical"):
+    payload["priority"] = "clear_critical"
+elif cmd in ("high", "normal"):
+    payload["priority"] = cmd
+elif cmd in ("bg", "background"):
+    val = rest[1].lower() if len(rest) > 1 else "on"
+    payload["background"] = val in ("1", "true", "on", "yes")
+else:
+    sys.exit(f"t3-priority: unknown command {cmd!r}")
+
+req = urllib.request.Request(
+    f"{base}/api/thread-attention/priority",
+    data=json.dumps(payload).encode("utf-8"),
+    headers={"Content-Type": "application/json", "Accept": "application/json"},
+    method="POST",
+)
+with urllib.request.urlopen(req, timeout=4) as r:
+    res = json.loads(r.read().decode("utf-8"))
+res.pop("state", None)
+print(json.dumps(res, indent=2))
+PY
   '';
 
   telemMarkMenuPkg = pkgs.writeShellScriptBin "telem-mark-menu" ''
@@ -237,6 +302,7 @@ in
       telemMarkMenuPkg
       wakeGuardPkg
       wakeQrPkg
+      t3PriorityPkg
     ];
 
     browser.extensions = lib.mkIf (config.browser.enable && cfg.browserExtension) {

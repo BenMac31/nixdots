@@ -128,6 +128,7 @@ def start_cors_forwarder(
     aw_port: int,
     proxy_port: int,
     kpi_service=None,
+    attention_service=None,
 ) -> ThreadingHTTPServer | None:
     """Loopback-only forwarder allowing T3 Code renderer/server to reach AW and KPI gate API."""
     upstream = f"http://{aw_host}:{aw_port}"
@@ -263,7 +264,80 @@ def start_cors_forwarder(
             self._send_cors()
             self.end_headers()
 
+        def _handle_thread_attention(self, method: str) -> bool:
+            path = urllib.parse.urlparse(self.path).path
+            if not path.startswith("/api/thread-attention/"):
+                return False
+            if attention_service is None:
+                self._send_json(503, {"error": "thread_attention_unavailable"})
+                return True
+            try:
+                import thread_attention
+                if method == "GET" and path == "/api/thread-attention/state":
+                    self._send_json(200, attention_service.get_state())
+                    return True
+                if method == "POST" and path == "/api/thread-attention/priority":
+                    body = self._read_json()
+                    tid = str(body.get("threadId") or body.get("thread_id") or "").strip()
+                    pri = body.get("priority")
+                    reason = body.get("reason")
+                    bg = body.get("background")
+                    if bg is not None and not isinstance(bg, bool):
+                        bg = str(bg).strip().lower() in ("1", "true", "yes", "on")
+                    source = str(body.get("source") or "agent").strip() or "agent"
+                    res = thread_attention.set_thread_priority(
+                        tid,
+                        priority=str(pri) if pri is not None else None,
+                        reason=str(reason) if reason is not None else None,
+                        background=bg,
+                        source=source,
+                        db_path=attention_service.triage_db,
+                        settings_path=attention_service.settings_path,
+                    )
+                    self._send_json(200, {"ok": True, **res, "state": attention_service.get_state()})
+                    return True
+                if method == "POST" and path == "/api/thread-attention/clear-critical":
+                    body = self._read_json()
+                    tid = str(body.get("threadId") or body.get("thread_id") or "").strip()
+                    res = thread_attention.set_thread_priority(
+                        tid,
+                        priority="clear_critical",
+                        source=str(body.get("source") or "manual"),
+                        db_path=attention_service.triage_db,
+                        settings_path=attention_service.settings_path,
+                    )
+                    self._send_json(200, {"ok": True, **res, "state": attention_service.get_state()})
+                    return True
+                if method == "POST" and path == "/api/thread-attention/idle-only":
+                    body = self._read_json()
+                    tids = body.get("threadIds") if isinstance(body.get("threadIds"), list) else [body.get("threadId") or body.get("thread_id")]
+                    idle_only = bool(body.get("idleOnly"))
+                    results = thread_attention.set_threads_idle_only(
+                        [str(t) for t in tids if t],
+                        idle_only,
+                        db_path=attention_service.triage_db,
+                    )
+                    self._send_json(200, {"ok": True, "results": results, "state": attention_service.get_state()})
+                    return True
+                if method == "POST" and path == "/api/thread-attention/refresh":
+                    if kpi_service is not None:
+                        kpi_service.refresh_kpi()
+                    attention_service.refresh_todos()
+                    attention_service.sync_settings_critical()
+                    self._send_json(200, {"ok": True, "state": attention_service.get_state()})
+                    return True
+                self._send_json(404, {"error": "not_found"})
+                return True
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+                return True
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
+                return True
+
         def _proxy(self, method: str):
+            if self._handle_thread_attention(method):
+                return
             if self._handle_kpi_gate(method):
                 return
             if not allowed_re.match(self.path):
@@ -730,7 +804,20 @@ def main() -> int:
         kpi_svc.start()
     except Exception:
         kpi_svc = None
-    proxy_srv = start_cors_forwarder(args.host, args.port, args.proxy_port, kpi_service=kpi_svc)
+    attention_svc = None
+    try:
+        import thread_attention
+        attention_svc = thread_attention.ThreadAttentionService(kpi_service=kpi_svc)
+        attention_svc.start()
+    except Exception:
+        attention_svc = None
+    proxy_srv = start_cors_forwarder(
+        args.host,
+        args.port,
+        args.proxy_port,
+        kpi_service=kpi_svc,
+        attention_service=attention_svc,
+    )
     sleep_watcher = SleepWatcher(args.dbus_monitor)
     sleep_watcher.start()
 
@@ -843,6 +930,11 @@ def main() -> int:
                 time.sleep(0.5)
     finally:
         sleep_watcher.stop()
+        if attention_svc is not None:
+            try:
+                attention_svc.stop()
+            except Exception:
+                pass
         if kpi_svc is not None:
             try:
                 kpi_svc.stop()

@@ -1773,7 +1773,7 @@
     ["<leader>ab", null, "bump agents stopped by an API error"],
     ["<leader>ac", "h", "your other computers"],
     ["<leader>aT", "i", "pin to the top of the list, or unpin"],
-    ["<leader>a!", null, "mark important, or not"],
+    ["<leader>a!", "@attention.high", "mark important, or not"],
     ["<leader>at", "t", "its terminal, or back to its page"],
     ["<leader>av", "v", "the list over the agent, or alone"],
     ["<leader>q", null, "requests for you"],
@@ -1787,6 +1787,10 @@
     ["<leader>hp", "d", "preview the hunk"],
     ["<leader>hb", null, "which agent wrote this"],
     ["<leader>tt", "a", "dark or light theme"],
+    ["<leader>tp", "@attention.high", "toggle high priority"],
+    ["<leader>t!", "@attention.critical", "toggle critical priority"],
+    ["<leader>tb", "@attention.background", "toggle background agent"],
+    ["<leader>tB", "@attention.bgView", "toggle background agents view"],
     ["<leader>tc", null, "buttons and keys in words, or neither"],
     ["<leader>tn", null, "Vim engine or Neovim"],
     ["<leader>tp", null, "frame times"],
@@ -2281,6 +2285,18 @@
       if (window.dispatchEvent(new Event("t3code:refresh-agent", { cancelable: true }))) {
         seqFlash("Refresh agent is unavailable");
       }
+    },
+    "attention.high": () => {
+      window.dispatchEvent(new Event("t3code:attention-high"));
+    },
+    "attention.critical": () => {
+      window.dispatchEvent(new Event("t3code:attention-critical"));
+    },
+    "attention.background": () => {
+      window.dispatchEvent(new Event("t3code:attention-background"));
+    },
+    "attention.bgView": () => {
+      window.dispatchEvent(new Event("t3code:attention-bg-view"));
     },
     "pane.left": () => paneGo("h"),
     "pane.down": () => paneGo("j"),

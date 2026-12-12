@@ -51,6 +51,13 @@
 # notifications suppressed) until xiaserver/checkin reports free_for_day or
 # free_for_week. Working threads stay visible while running.
 , kpiGate ? true
+
+# Unified Thread Attention system (Critical alerts + 45s dismissable chime,
+# High Priority tier, Background Agents tab with Alt+Shift / Alt+Z..M, Todo
+# priority sync, When clear shelf, and After KPI shelf) backed by local
+# telemetry-enricher (127.0.0.1:5601/api/thread-attention/*). Supersedes the
+# separate idle-only and kpi-gate sidebar patches when enabled.
+, threadAttention ? true
 }:
 
 stdenv.mkDerivation rec {
@@ -80,7 +87,7 @@ stdenv.mkDerivation rec {
   # plugin reaches a T3 command by dispatching a private Ctrl+Alt+Shift chord
   # that the table binds. A sequence pointing at an unbound chord eats the key
   # and does nothing, and nothing else would notice.
-  doCheck = vimComposer || fifoSidebar || idleOnlySidebar || localAcpIcons || antigravitySubagentSettlement || acpMcpFallback || telemetryHook || kpiGate;
+  doCheck = vimComposer || fifoSidebar || idleOnlySidebar || localAcpIcons || antigravitySubagentSettlement || acpMcpFallback || telemetryHook || kpiGate || threadAttention;
   checkPhase = ''
     runHook preCheck
     ${lib.optionalString vimComposer ''
@@ -89,7 +96,7 @@ stdenv.mkDerivation rec {
     ${lib.optionalString fifoSidebar ''
       ${python3.interpreter} ${./test-fifo-sidebar.py} ${./patch-fifo-sidebar.py}
     ''}
-    ${lib.optionalString idleOnlySidebar ''
+    ${lib.optionalString (idleOnlySidebar && !threadAttention) ''
       ${python3.interpreter} ${./test-idle-only-sidebar.py} ${./patch-idle-only-sidebar.py}
     ''}
     ${lib.optionalString localAcpIcons ''
@@ -106,7 +113,12 @@ stdenv.mkDerivation rec {
     ''}
     ${lib.optionalString kpiGate ''
       ${python3.interpreter} ${./test-kpi-gate-server.py} ${./patch-kpi-gate-server.py}
+    ''}
+    ${lib.optionalString (kpiGate && !threadAttention) ''
       ${python3.interpreter} ${./test-kpi-gate-sidebar.py} ${./patch-kpi-gate-sidebar.py} ${./patch-idle-only-sidebar.py}
+    ''}
+    ${lib.optionalString threadAttention ''
+      ${python3.interpreter} ${./test-attention-sidebar.py} ${./patch-attention-sidebar.py} ${./inject-attention.py} ${./thread-attention.js}
     ''}
     runHook postCheck
   '';
@@ -128,13 +140,19 @@ stdenv.mkDerivation rec {
   # native modules that have to stay real files. inject-vim.py,
   # patch-fifo-sidebar.py, and patch-idle-only-sidebar.py rewrite only their
   # target entries in place and leave the rest byte-identical.
-  postInstall = lib.optionalString (vimComposer || fifoSidebar || idleOnlySidebar || refreshAgent || localAcpIcons || antigravityIsolation || antigravitySubagentSettlement || acpMcpFallback || telemetryHook || kpiGate) ''
+  postInstall = lib.optionalString (vimComposer || fifoSidebar || idleOnlySidebar || refreshAgent || localAcpIcons || antigravityIsolation || antigravitySubagentSettlement || acpMcpFallback || telemetryHook || kpiGate || threadAttention) ''
     chmod u+w $out/lib/t3code/resources/app.asar
     ${lib.optionalString vimComposer ''
       ${python3.interpreter} ${./inject-vim.py} \
         $out/lib/t3code/resources/app.asar \
         ${./vim-composer.js} \
         ${./page-vim.js}
+    ''}
+    ${lib.optionalString threadAttention ''
+      ${python3.interpreter} ${./inject-attention.py} \
+        $out/lib/t3code/resources/app.asar \
+        ${./thread-attention.js} \
+        ${./inject-vim.py}
     ''}
     ${lib.optionalString telemetryHook ''
       ${python3.interpreter} ${./inject-telemetry.py} \
@@ -146,7 +164,7 @@ stdenv.mkDerivation rec {
       ${python3.interpreter} ${./patch-fifo-sidebar.py} \
         $out/lib/t3code/resources/app.asar
     ''}
-    ${lib.optionalString idleOnlySidebar ''
+    ${lib.optionalString (idleOnlySidebar && !threadAttention) ''
       ${python3.interpreter} ${./patch-idle-only-sidebar.py} \
         $out/lib/t3code/resources/app.asar
     ''}
@@ -154,7 +172,13 @@ stdenv.mkDerivation rec {
       ${python3.interpreter} ${./patch-kpi-gate-server.py} \
         $out/lib/t3code/resources/app.asar \
         ${./inject-vim.py}
+    ''}
+    ${lib.optionalString (kpiGate && !threadAttention) ''
       ${python3.interpreter} ${./patch-kpi-gate-sidebar.py} \
+        $out/lib/t3code/resources/app.asar
+    ''}
+    ${lib.optionalString threadAttention ''
+      ${python3.interpreter} ${./patch-attention-sidebar.py} \
         $out/lib/t3code/resources/app.asar
     ''}
     ${lib.optionalString refreshAgent ''
@@ -197,7 +221,7 @@ stdenv.mkDerivation rec {
       --add-flags $out/lib/t3code/resources/app.asar/apps/server/dist/bin.mjs
   '';
 
-  passthru = { inherit vimComposer fifoSidebar idleOnlySidebar refreshAgent localAcpIcons antigravityIsolation antigravitySubagentSettlement acpMcpFallback telemetryHook kpiGate; };
+  passthru = { inherit vimComposer fifoSidebar idleOnlySidebar refreshAgent localAcpIcons antigravityIsolation antigravitySubagentSettlement acpMcpFallback telemetryHook kpiGate threadAttention; };
 
   meta = {
     description = "Desktop app for coding agents"

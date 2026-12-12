@@ -264,6 +264,13 @@
     if (state.cur === "away" && reason !== "shutdown") {
       return;
     }
+    const attnMeta =
+      typeof window !== "undefined" &&
+      window.__t3Attention &&
+      typeof window.__t3Attention.metaFor === "function" &&
+      state.ctx.thread_id
+        ? window.__t3Attention.metaFor(state.ctx.thread_id)
+        : null;
     const data = {
       state: state.cur,
       duration_s: Math.round(durS * 100) / 100,
@@ -274,6 +281,7 @@
       title: state.ctx.title,
       thread_status: state.ctx.thread_status,
       reason: reason || "transition",
+      ...(attnMeta || {}),
     };
     if (state.cur === "composing") {
       const endLen = composerLength();
