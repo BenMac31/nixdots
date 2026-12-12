@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import appeal_judge
 import venues
 import wake_guard
 
@@ -126,6 +127,73 @@ class TestWakeGuard(unittest.TestCase):
         )
         self.assertEqual(r_skip["action"], "skipped_date")
         self.assertEqual(len(raised), 0)
+
+    def test_appeal_judge_clamps_hard_meetings_and_replans_day(self) -> None:
+        created_events: list[dict] = []
+        deleted_paths: list[str] = []
+
+        class FakeComms(wake_guard.CommsHubAlarmClient):
+            def _call(self, method, path, body=None):
+                if method == "GET" and path.startswith("/api/v1/calendar/events"):
+                    return 200, {
+                        "events": [
+                            {
+                                "id": "old_plan_1",
+                                "title": "[Auto-Plan] Morning Cold Emails",
+                                "startAt": "2026-12-12T08:45:00-08:00",
+                                "endAt": "2026-12-12T09:45:00-08:00",
+                            },
+                            {
+                                "id": "hard_1",
+                                "title": "Customer Call: Fortuna",
+                                "startAt": "2026-12-12T10:30:00-08:00",
+                                "endAt": "2026-12-12T11:00:00-08:00",
+                                "attendees": [{"email": "ben@fortuna.com"}],
+                            },
+                        ]
+                    }
+                if method == "GET" and path == "/api/v1/checkin/state":
+                    return 200, {"people": {"ben": {"items": [{"id": "cold-outreach", "short": "Cold Emails", "value": 0, "target": 26}]}}}
+                if method == "DELETE":
+                    deleted_paths.append(path)
+                    return 200, {"ok": True}
+                if method == "POST" and path == "/api/v1/calendar/events":
+                    created_events.append(body)
+                    return 201, {"id": f"new_{len(created_events)}"}
+                return 200, {"ok": True}
+
+        # At 8:30 AM PT, user asks for +150m (would wake at 11:00 AM, AFTER 10:30 AM hard meeting).
+        # Even if LLM approves +150m, deterministic safety clamp caps wake at 10:00 AM PT (30m buffer before 10:30)!
+        res = appeal_judge.process_appeal(
+            self.conn,
+            FakeComms(),
+            {"reason": "Poker till 2am", "requested_minutes": 150},
+            now_ts=_ts(2026, 12, 12, 8, 30),
+            judge_fn=lambda ctx, r, m: {
+                "decision": "approve",
+                "granted_minutes": 150,
+                "verdict_reason": "Approved recovery sleep.",
+                "new_meds_pt": "10:30",
+                "new_wake_pt": "11:00",
+                "plan_blocks": [
+                    {"start_pt": "11:15", "end_pt": "12:15", "title": "Cold Emails Sprint", "description": "Hit 26 emails"},
+                ],
+                "model": "test",
+            },
+        )
+        self.assertEqual(res["decision"], "approve")
+        self.assertEqual(res["new_wake_pt"], "10:00")
+        self.assertEqual(res["new_meds_pt"], "09:30")
+        self.assertEqual(res["new_checkpoints_pt"], ["10:30", "10:45", "11:00"])
+        self.assertEqual(deleted_paths, ["/api/v1/calendar/events/old_plan_1"])
+        self.assertEqual(len(created_events), 1)
+        self.assertTrue(created_events[0]["title"].startswith("[Auto-Plan]"))
+
+        # Confirm day override updated today's effective checkpoints while leaving base config untouched.
+        eff = wake_guard.effective_checkpoints_for_day(self.conn, wake_guard.get_config(self.conn), "2026-12-12")
+        self.assertEqual(eff, ["10:30", "10:45", "11:00"])
+        eff_tomorrow = wake_guard.effective_checkpoints_for_day(self.conn, wake_guard.get_config(self.conn), "2026-12-13")
+        self.assertEqual(eff_tomorrow, ["09:00", "09:15", "09:30"])
 
 
 if __name__ == "__main__":

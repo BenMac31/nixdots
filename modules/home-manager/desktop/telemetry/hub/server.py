@@ -31,6 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import appeal_judge
 import pk_summary
 import venues
 import wake_guard
@@ -130,6 +131,10 @@ class TelemHubStore:
                 payload,
             )
             return {"ok": ok, "window_id": wid, "challenge": payload.get("challengeKind")}
+
+    def submit_wake_appeal(self, body: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            return appeal_judge.process_appeal(self.conn, self.alarm_client, body)
 
     def close(self) -> None:
         self._stop_evt.set()
@@ -817,6 +822,9 @@ def make_handler(store: TelemHubStore, token: str, ingest_only: bool = False):
                         self._send_json(200, [])
                     else:
                         self._send_json(200, res)
+                    return
+                if path == "/api/v1/wake-guard/appeal":
+                    self._send_json(200, store.submit_wake_appeal(body))
                     return
                 if ingest_only:
                     self._send_json(404, {"error": "not_found"})

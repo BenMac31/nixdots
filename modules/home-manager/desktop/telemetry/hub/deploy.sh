@@ -25,6 +25,7 @@ scp "${SSH_OPTS[@]}" \
   "${SCRIPT_DIR}/venues.py" \
   "${SCRIPT_DIR}/pk_summary.py" \
   "${SCRIPT_DIR}/wake_guard.py" \
+  "${SCRIPT_DIR}/appeal_judge.py" \
   "${SCRIPT_DIR}/server.py" \
   "${REMOTE_HOST}:/opt/telem-hub/"
 

@@ -70,6 +70,30 @@ CREATE TABLE IF NOT EXISTS wake_guard_events (
     reason TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_wg_events_day ON wake_guard_events(day_key);
+
+CREATE TABLE IF NOT EXISTS wake_guard_day_overrides (
+    day_key TEXT PRIMARY KEY,
+    checkpoints_json TEXT NOT NULL,
+    new_meds_pt TEXT,
+    new_wake_pt TEXT,
+    reason TEXT NOT NULL DEFAULT '',
+    updated_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS wake_guard_appeals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    day_key TEXT NOT NULL,
+    requested_at REAL NOT NULL,
+    requested_minutes INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    granted_minutes INTEGER NOT NULL DEFAULT 0,
+    verdict_reason TEXT NOT NULL DEFAULT '',
+    new_meds_pt TEXT,
+    new_wake_pt TEXT,
+    plan_json TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS idx_wg_appeals_day ON wake_guard_appeals(day_key);
 """
 
 
@@ -170,6 +194,53 @@ def is_work_met(heartbeat: dict[str, Any] | None, cfg: dict[str, Any]) -> bool:
 def get_heartbeat(conn: sqlite3.Connection, day_key: str) -> dict[str, Any] | None:
     row = conn.execute("SELECT * FROM desktop_heartbeats WHERE day_key = ?", (day_key,)).fetchone()
     return dict(row) if row is not None else None
+
+
+def set_day_override(
+    conn: sqlite3.Connection,
+    day_key: str,
+    checkpoints_pt: list[str],
+    new_meds_pt: str | None,
+    new_wake_pt: str | None,
+    reason: str,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    now = float(now_ts if now_ts is not None else time.time())
+    norm = _normalize_checkpoints(checkpoints_pt)
+    conn.execute(
+        """
+        INSERT INTO wake_guard_day_overrides (day_key, checkpoints_json, new_meds_pt, new_wake_pt, reason, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(day_key) DO UPDATE SET
+            checkpoints_json = excluded.checkpoints_json,
+            new_meds_pt = excluded.new_meds_pt,
+            new_wake_pt = excluded.new_wake_pt,
+            reason = excluded.reason,
+            updated_at = excluded.updated_at
+        """,
+        (day_key, json.dumps(norm), new_meds_pt, new_wake_pt, reason[:300], now),
+    )
+    conn.commit()
+    return {"day_key": day_key, "checkpoints_pt": norm, "new_meds_pt": new_meds_pt, "new_wake_pt": new_wake_pt}
+
+
+def get_day_override(conn: sqlite3.Connection, day_key: str) -> dict[str, Any] | None:
+    row = conn.execute("SELECT * FROM wake_guard_day_overrides WHERE day_key = ?", (day_key,)).fetchone()
+    if row is None:
+        return None
+    d = dict(row)
+    try:
+        d["checkpoints_pt"] = _normalize_checkpoints(json.loads(d.get("checkpoints_json") or "[]"))
+    except Exception:
+        d["checkpoints_pt"] = []
+    return d
+
+
+def effective_checkpoints_for_day(conn: sqlite3.Connection, cfg: dict[str, Any], day_key: str) -> list[str]:
+    ov = get_day_override(conn, day_key)
+    if ov and ov.get("checkpoints_pt"):
+        return list(ov["checkpoints_pt"])
+    return list(cfg.get("checkpoints_pt") or [])
 
 
 def record_heartbeat(
@@ -320,7 +391,7 @@ def evaluate_checkpoints(
     logged_keys = int((hb or {}).get("keystrokes") or 0)
 
     fired: list[dict[str, Any]] = []
-    for hhmm in cfg.get("checkpoints_pt") or []:
+    for hhmm in effective_checkpoints_for_day(conn, cfg, day_key):
         cp_ts = _checkpoint_epoch_pt(day_key, hhmm)
         if not (cp_ts <= now_ts < cp_ts + window_sec):
             continue
@@ -367,8 +438,10 @@ def get_status(conn: sqlite3.Connection, now_ts: float | None = None) -> dict[st
             (day_key,),
         ).fetchall()
     ]
+    day_override = get_day_override(conn, day_key)
+    effective_cps = effective_checkpoints_for_day(conn, cfg, day_key)
     next_cp = None
-    for hhmm in cfg.get("checkpoints_pt") or []:
+    for hhmm in effective_cps:
         cp_ts = _checkpoint_epoch_pt(day_key, hhmm)
         if cp_ts > now:
             next_cp = {"day_key": day_key, "checkpoint_pt": hhmm, "at_ts": cp_ts}
@@ -384,14 +457,24 @@ def get_status(conn: sqlite3.Connection, now_ts: float | None = None) -> dict[st
     redacted_cfg["wake_qr_suffix"] = f"...{qr[-4:]}" if len(qr) >= 4 else ""
     redacted_cfg.pop("wake_qr_code", None)
 
+    recent_appeals = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT id, day_key, requested_at, requested_minutes, reason, decision, granted_minutes, verdict_reason, new_meds_pt, new_wake_pt FROM wake_guard_appeals WHERE day_key = ? ORDER BY requested_at DESC",
+            (day_key,),
+        ).fetchall()
+    ]
+
     return {
         "ok": True,
         "day_key": day_key,
         "work_met": met,
         "skip_marker": _has_skip_marker(conn, day_key),
         "config": redacted_cfg,
+        "day_override": day_override,
         "heartbeat": hb,
         "events_today": events,
+        "appeals_today": recent_appeals,
         "next_checkpoint": next_cp,
     }
 
