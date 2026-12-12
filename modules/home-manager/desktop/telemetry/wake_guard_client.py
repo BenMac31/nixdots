@@ -110,8 +110,16 @@ def _find_qrencode() -> str | None:
     return shutil.which("qrencode")
 
 
-def ensure_wake_qr_png(secret_val: str | None = None) -> Path:
+def ensure_wake_qr_png(secret_val: str | None = None, force: bool = False) -> Path:
     val = secret_val or ensure_wake_qr_secret()
+    if (
+        not force
+        and WAKE_QR_PNG.exists()
+        and WAKE_QR_PNG.stat().st_size > 100
+        and WAKE_QR_TXT.exists()
+        and WAKE_QR_PNG.stat().st_mtime >= WAKE_QR_TXT.stat().st_mtime
+    ):
+        return WAKE_QR_PNG
     qr_bin = _find_qrencode()
     if qr_bin:
         subprocess.run(
