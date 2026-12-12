@@ -86,12 +86,18 @@ CREATE TABLE IF NOT EXISTS wake_guard_appeals (
     requested_at REAL NOT NULL,
     requested_minutes INTEGER NOT NULL,
     reason TEXT NOT NULL,
-    decision TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'completed',
+    decision TEXT NOT NULL DEFAULT 'pending',
     granted_minutes INTEGER NOT NULL DEFAULT 0,
     verdict_reason TEXT NOT NULL DEFAULT '',
     new_meds_pt TEXT,
     new_wake_pt TEXT,
-    plan_json TEXT NOT NULL DEFAULT '[]'
+    plan_json TEXT NOT NULL DEFAULT '[]',
+    checkpoints_json TEXT NOT NULL DEFAULT '[]',
+    harness TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    transcript_json TEXT NOT NULL DEFAULT '',
+    completed_at REAL
 );
 CREATE INDEX IF NOT EXISTS idx_wg_appeals_day ON wake_guard_appeals(day_key);
 """
@@ -99,13 +105,27 @@ CREATE INDEX IF NOT EXISTS idx_wg_appeals_day ON wake_guard_appeals(day_key);
 
 def init_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(WAKE_GUARD_SCHEMA_SQL)
+    existing_cols = {
+        str(r["name"]) for r in conn.execute("PRAGMA table_info(wake_guard_appeals)").fetchall()
+    }
+    migrations = [
+        ("status", "TEXT NOT NULL DEFAULT 'completed'"),
+        ("checkpoints_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("harness", "TEXT NOT NULL DEFAULT ''"),
+        ("model", "TEXT NOT NULL DEFAULT ''"),
+        ("transcript_json", "TEXT NOT NULL DEFAULT ''"),
+        ("completed_at", "REAL"),
+    ]
+    for col, ddl in migrations:
+        if col not in existing_cols:
+            conn.execute(f"ALTER TABLE wake_guard_appeals ADD COLUMN {col} {ddl}")
     row = conn.execute("SELECT 1 FROM wake_guard_config WHERE id = 1").fetchone()
     if row is None:
         conn.execute(
             "INSERT INTO wake_guard_config (id, config_json, updated_at) VALUES (1, ?, ?)",
             (json.dumps(DEFAULT_CONFIG), time.time()),
         )
-        conn.commit()
+    conn.commit()
 
 
 def _normalize_checkpoints(raw: Any) -> list[str]:

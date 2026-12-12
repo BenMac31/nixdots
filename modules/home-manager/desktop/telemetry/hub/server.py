@@ -133,8 +133,15 @@ class TelemHubStore:
             return {"ok": ok, "window_id": wid, "challenge": payload.get("challengeKind")}
 
     def submit_wake_appeal(self, body: dict[str, Any]) -> dict[str, Any]:
+        return appeal_judge.submit_appeal(self.db_path, body)
+
+    def get_wake_appeal(self, appeal_id: int, include_transcript: bool = False) -> dict[str, Any] | None:
         with self._lock:
-            return appeal_judge.process_appeal(self.conn, self.alarm_client, body)
+            return appeal_judge.get_appeal(self.conn, appeal_id, include_transcript=include_transcript)
+
+    def list_wake_appeals(self, limit: int = 15, include_transcript: bool = False) -> list[dict[str, Any]]:
+        with self._lock:
+            return appeal_judge.list_appeals(self.conn, limit=limit, include_transcript=include_transcript)
 
     def close(self) -> None:
         self._stop_evt.set()
@@ -751,6 +758,21 @@ def make_handler(store: TelemHubStore, token: str, ingest_only: bool = False):
                     self._send_json(200, store.health())
                 return
 
+            if path.startswith("/api/v1/wake-guard/appeals/"):
+                raw_id = path.rsplit("/", 1)[-1].strip()
+                try:
+                    aid = int(raw_id)
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_appeal_id"})
+                    return
+                inc_tr = (not ingest_only) and ((qs.get("transcript") or ["0"])[0] in ("1", "true", "yes"))
+                item = store.get_wake_appeal(aid, include_transcript=inc_tr)
+                if item is None:
+                    self._send_json(404, {"error": "not_found"})
+                else:
+                    self._send_json(200, item)
+                return
+
             if ingest_only:
                 self._send_json(404, {"error": "not_found"})
                 return
@@ -792,6 +814,12 @@ def make_handler(store: TelemHubStore, token: str, ingest_only: bool = False):
 
             if path == "/api/v1/wake-guard/status":
                 self._send_json(200, store.get_wake_guard_status())
+                return
+
+            if path == "/api/v1/wake-guard/appeals":
+                lim = int((qs.get("limit") or ["15"])[0])
+                inc_tr = (qs.get("transcript") or ["0"])[0] in ("1", "true", "yes")
+                self._send_json(200, {"ok": True, "appeals": store.list_wake_appeals(limit=lim, include_transcript=inc_tr)})
                 return
 
             self._send_json(404, {"error": "not_found"})

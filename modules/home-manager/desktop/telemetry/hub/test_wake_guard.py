@@ -128,7 +128,17 @@ class TestWakeGuard(unittest.TestCase):
         self.assertEqual(r_skip["action"], "skipped_date")
         self.assertEqual(len(raised), 0)
 
-    def test_appeal_judge_clamps_hard_meetings_and_replans_day(self) -> None:
+    def test_appeal_agent_flow_and_no_raw_cliproxy_http(self) -> None:
+        # Guardrail: appeal_judge.py must NEVER call cliproxy as a raw REST API.
+        src = (Path(__file__).resolve().parent / "appeal_judge.py").read_text(encoding="utf-8")
+        self.assertNotIn("/chat/completions", src)
+        self.assertNotIn("urllib.request", src)
+
+        import argparse
+        import json
+        from unittest import mock
+        import wake_agent_cli
+
         created_events: list[dict] = []
         deleted_paths: list[str] = []
 
@@ -152,46 +162,69 @@ class TestWakeGuard(unittest.TestCase):
                             },
                         ]
                     }
-                if method == "GET" and path == "/api/v1/checkin/state":
-                    return 200, {"people": {"ben": {"items": [{"id": "cold-outreach", "short": "Cold Emails", "value": 0, "target": 26}]}}}
                 if method == "DELETE":
                     deleted_paths.append(path)
                     return 200, {"ok": True}
                 if method == "POST" and path == "/api/v1/calendar/events":
                     created_events.append(body)
-                    return 201, {"id": f"new_{len(created_events)}"}
+                    return 201, {"event": {"id": f"new_{len(created_events)}"}}
                 return 200, {"ok": True}
 
-        # At 8:30 AM PT, user asks for +150m (would wake at 11:00 AM, AFTER 10:30 AM hard meeting).
-        # Even if LLM approves +150m, deterministic safety clamp caps wake at 10:00 AM PT (30m buffer before 10:30)!
-        res = appeal_judge.process_appeal(
-            self.conn,
-            FakeComms(),
-            {"reason": "Poker till 2am", "requested_minutes": 150},
-            now_ts=_ts(2026, 12, 12, 8, 30),
-            judge_fn=lambda ctx, r, m: {
-                "decision": "approve",
-                "granted_minutes": 150,
-                "verdict_reason": "Approved recovery sleep.",
-                "new_meds_pt": "10:30",
-                "new_wake_pt": "11:00",
-                "plan_blocks": [
-                    {"start_pt": "11:15", "end_pt": "12:15", "title": "Cold Emails Sprint", "description": "Hit 26 emails"},
-                ],
-                "model": "test",
-            },
+        fixed_now = _ts(2026, 12, 12, 8, 30)
+
+        def fake_official_agent(appeal_id, day_key, now_pt_str, reason, requested_minutes, db_str):
+            with mock.patch.object(wake_guard, "CommsHubAlarmClient", FakeComms), mock.patch.object(
+                wake_agent_cli.time, "time", return_value=fixed_now
+            ):
+                plan_res = wake_agent_cli.cmd_replace_auto_plan(
+                    argparse.Namespace(
+                        db=db_str,
+                        day=day_key,
+                        blocks_json=json.dumps(
+                            [
+                                {
+                                    "start_pt": "11:15",
+                                    "end_pt": "12:15",
+                                    "title": "Cold Emails Sprint",
+                                    "description": "Hit 26 emails",
+                                }
+                            ]
+                        ),
+                    )
+                )
+                wake_agent_cli.cmd_submit_verdict(
+                    argparse.Namespace(
+                        db=db_str,
+                        appeal_id=appeal_id,
+                        decision="approve",
+                        reason="Poker till 2 AM and morning is open before Fortuna at 10:30 AM PT. Wake at 09:50 PT.",
+                        wake_pt="09:50",
+                        meds_pt="09:20",
+                        checkpoints_pt="10:15,10:30,10:45",
+                        plan_blocks_json=json.dumps(plan_res["created"]),
+                    )
+                )
+            return {"harness": "claude-code", "model": "claude-sonnet-5-5", "returncode": 0, "stdout": "{}"}
+
+        res = appeal_judge.submit_appeal(
+            self.db_path,
+            {"reason": "Poker till 2am", "requested_minutes": 90, "wait_seconds": 5},
+            now_ts=fixed_now,
+            agent_runner=fake_official_agent,
         )
+        self.assertEqual(res["status"], "completed")
         self.assertEqual(res["decision"], "approve")
-        self.assertEqual(res["new_wake_pt"], "10:00")
-        self.assertEqual(res["new_meds_pt"], "09:30")
-        self.assertEqual(res["new_checkpoints_pt"], ["10:30", "10:45", "11:00"])
+        self.assertEqual(res["harness"], "claude-code")
+        self.assertEqual(res["new_wake_pt"], "09:50")
+        self.assertEqual(res["new_meds_pt"], "09:20")
+        self.assertEqual(res["new_checkpoints_pt"], ["10:15", "10:30", "10:45"])
         self.assertEqual(deleted_paths, ["/api/v1/calendar/events/old_plan_1"])
         self.assertEqual(len(created_events), 1)
         self.assertTrue(created_events[0]["title"].startswith("[Auto-Plan]"))
 
-        # Confirm day override updated today's effective checkpoints while leaving base config untouched.
+        # Confirm today-only override updated today while tomorrow stays default.
         eff = wake_guard.effective_checkpoints_for_day(self.conn, wake_guard.get_config(self.conn), "2026-12-12")
-        self.assertEqual(eff, ["10:30", "10:45", "11:00"])
+        self.assertEqual(eff, ["10:15", "10:30", "10:45"])
         eff_tomorrow = wake_guard.effective_checkpoints_for_day(self.conn, wake_guard.get_config(self.conn), "2026-12-13")
         self.assertEqual(eff_tomorrow, ["09:00", "09:15", "09:30"])
 
