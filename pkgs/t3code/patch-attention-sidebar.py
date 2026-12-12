@@ -544,7 +544,7 @@ def patch_main(src):
         src = src[:abs_start] + m_jump.group(0).replace(old_jl, new_jl, 1) + src[abs_end:]
         nav_bind_js = (
             f"if(typeof __t3Attention<`u`)__t3Attention.bindNavigation({{"
-            f"getActiveThreadId:()=>{{let __k={route_key_var};if(!__k)return``;let __i=__k.lastIndexOf(`:`);return __i>=0?__k.slice(__i+1):__k}},"
+            f"getActiveThreadId:()=>{{let __k={route_key_var};if(!__k)return``;let __i=__k.indexOf(`:`);return __i>=0?__k.slice(__i+1):__k}},"
             f"navigateToThread:__t=>__t&&{act_fn}({ref_fn}(__t.environmentId,__t.id)),"
             f"navigateToThreadId:__id=>{{for(let __t of {sidebar_map_ref}.current.values())if(__t&&__t.id===__id){{{act_fn}({ref_fn}(__t.environmentId,__t.id));return}}}}"
             "});"
@@ -585,8 +585,8 @@ def patch_main(src):
             nav_bind_js
             + "let __t3On=typeof __t3Attention<`u`&&!__t3Attention.isDisabled();"
             + "let __t3BgView=__t3On&&__t3Attention.getSidebarView()===`background-agents`;"
-            # Background Agents header bar (always visible when there are background agents or in bg view)
-            + "let __t3BgBar=__t3On&&(__t3Bg.length>0||__t3BgView)?(0," + jsx + ".jsx)(`li`,{"
+            # Background Agents header bar (always visible when Thread Attention is enabled)
+            + "let __t3BgBar=__t3On?(0," + jsx + ".jsx)(`li`,{"
             + '"data-thread-selection-safe":!0,"data-testid":`sidebar-bg-agents-bar`,'
             + "className:`list-none relative mx-0.5 mb-1`,"
             + "children:(0," + jsx + ".jsxs)(`button`,{type:`button`,"

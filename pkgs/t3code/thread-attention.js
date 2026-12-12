@@ -66,6 +66,14 @@
     return isAllOff() || lsGet(IDLE_OFF_KEY) === "off";
   }
 
+  // Scoped thread keys are `<environmentId>:<threadId>` where threadId itself
+  // may contain colons (e.g. `mcp:<uuid>`). Always split on the FIRST colon.
+  function extractThreadId(key) {
+    const s = String(key || "");
+    const idx = s.indexOf(":");
+    return idx >= 0 ? s.slice(idx + 1) : s;
+  }
+
   // ---- Reactive store ----
   const listeners = new Set();
   let version = 0;
@@ -519,10 +527,7 @@
       if (Array.isArray(arr) && arr.length > 0) {
         const ids = arr
           .filter((x) => typeof x === "string" && x.length > 0)
-          .map((k) => {
-            const idx = k.lastIndexOf(":");
-            return idx >= 0 ? k.slice(idx + 1) : k;
-          });
+          .map((k) => extractThreadId(k));
         if (ids.length > 0) {
           const r = await fetch(ATTN_BASE + "/idle-only", {
             method: "POST",
@@ -1278,8 +1283,7 @@
     for (const el of rows) {
       const key = el.getAttribute("data-sidebar-row") || "";
       if (!key || key.startsWith("shelf:") || key.startsWith("draft:") || key.startsWith("settled:")) continue;
-      const idx = key.lastIndexOf(":");
-      const tid = idx >= 0 ? key.slice(idx + 1) : key;
+      const tid = extractThreadId(key);
       if (off) {
         el.removeAttribute("data-t3-attn-priority");
         el.removeAttribute("data-t3-attn-todo");
@@ -1308,12 +1312,12 @@
 
   function startDomObserver() {
     if (typeof MutationObserver === "undefined" || typeof document === "undefined") return;
+    injectStyles();
     const target = document.body || document.documentElement;
-    if (!target) {
-      window.addEventListener("DOMContentLoaded", startDomObserver, { once: true });
+    if (!document.body) {
+      document.addEventListener("DOMContentLoaded", startDomObserver, { once: true });
       return;
     }
-    injectStyles();
     scheduleRowSync();
     const mo = new MutationObserver(() => scheduleRowSync());
     mo.observe(target, { childList: true, subtree: true });
@@ -1418,21 +1422,12 @@
     subscribe: api.subscribe,
     getSnapshot: api.getSnapshot,
     isDisabled: isIdleOff,
-    has: (k) => {
-      const idx = String(k || "").lastIndexOf(":");
-      return isIdleOnly(idx >= 0 ? String(k).slice(idx + 1) : String(k));
-    },
+    has: (k) => isIdleOnly(extractThreadId(k)),
     set: (ks, on) => {
-      const ids = (Array.isArray(ks) ? ks : [ks]).map((k) => {
-        const idx = String(k || "").lastIndexOf(":");
-        return idx >= 0 ? String(k).slice(idx + 1) : String(k);
-      });
+      const ids = (Array.isArray(ks) ? ks : [ks]).map((k) => extractThreadId(k));
       void setIdleOnly(ids, on);
     },
-    toggle: (k) => {
-      const idx = String(k || "").lastIndexOf(":");
-      toggleIdleOnly(idx >= 0 ? String(k).slice(idx + 1) : String(k));
-    },
+    toggle: (k) => toggleIdleOnly(extractThreadId(k)),
     getExpanded: getIdleExpanded,
     toggleExpanded: toggleIdleExpanded,
   };
