@@ -169,10 +169,30 @@ def reserve_task(args, tasks):
         return tasks.create(args.bulk, args.output, reservation_bytes=amount)
 
 
+def rbw_cache_binds(bulk, bind_home_cache=False):
+    """Keep rbw's vault cache on the host path across ~/.cache and XDG_CACHE_HOME.
+
+    rbw shares its IPC socket in $XDG_RUNTIME_DIR/rbw across namespaces, so
+    redirecting its cache DB into scratch splits host and sandboxed views.
+    """
+    host_rbw = Path.home() / ".cache" / "rbw"
+    bulk_cache = bulk / "home" / ".cache"
+    if not host_rbw.is_dir() or not bulk_cache.is_dir():
+        return []
+    bulk_rbw = bulk_cache / "rbw"
+    bulk_rbw.mkdir(mode=0o700, exist_ok=True)
+    binds = []
+    if bind_home_cache:
+        binds += ["--bind", str(host_rbw), str(host_rbw)]
+    binds += ["--bind", str(host_rbw), str(bulk_rbw)]
+    return binds
+
+
 def command_namespace(args, argv, temporary, variable_temporary):
     return [args.bwrap, "--bind", "/", "/", "--dev-bind", "/dev", "/dev",
             "--bind", str(temporary), "/tmp",
             "--bind", str(variable_temporary), "/var/tmp",
+            *rbw_cache_binds(args.bulk, bind_home_cache=False),
             "--ro-bind", str(args.output), str(args.output),
             "--ro-bind", str(args.bulk / ".output-reserve"), str(args.bulk / ".output-reserve"),
             "--", *argv]
@@ -297,6 +317,7 @@ def session(args):
              "--bind", str(args.output / "tmp"), "/tmp",
              "--bind", str(args.output / "tmp"), "/var/tmp",
              "--bind", str(args.bulk / "home/.cache"), str(Path.home() / ".cache"),
+             *rbw_cache_binds(args.bulk, bind_home_cache=True),
              "--ro-bind", str(args.bulk / ".output-reserve"), str(args.bulk / ".output-reserve")]
     if chdir is not None:
         bwrap += ["--chdir", chdir]

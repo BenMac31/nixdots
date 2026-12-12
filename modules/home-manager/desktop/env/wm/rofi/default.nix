@@ -236,4 +236,24 @@ in
         };
     };
   };
+
+  # Run rbw-agent in the host mount namespace so sandboxed commands under
+  # agent-storage (which redirect XDG_CACHE_HOME / ~/.cache into scratch)
+  # never auto-spawn a split-brain rbw-agent or get pinned open by it.
+  systemd.user.services.rbw-agent = lib.mkIf config.programs.rbw.enable {
+    Unit = {
+      Description = "rbw Bitwarden vault agent";
+      PartOf = [ "graphical-session.target" ];
+      After = [ "graphical-session.target" ];
+    };
+    Service = {
+      Type = "simple";
+      ExecStart = "${config.programs.rbw.package}/bin/rbw-agent --no-daemonize";
+      ExecStopPost = "-${pkgs.coreutils}/bin/rm -f %t/rbw/pidfile %t/rbw/socket";
+      Environment = [ "XDG_CACHE_HOME=%h/.cache" ];
+      Restart = "on-failure";
+      RestartSec = "2s";
+    };
+    Install.WantedBy = [ "graphical-session.target" ];
+  };
 }

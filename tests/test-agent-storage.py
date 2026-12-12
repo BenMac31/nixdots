@@ -196,6 +196,36 @@ class Admission(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "unavailable"):
                 storage.ready(Path(temp), Path(temp))
 
+    def test_rbw_cache_stays_on_host_in_session_and_command_namespaces(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fake_home = root / "home"
+            host_rbw = fake_home / ".cache" / "rbw"
+            host_rbw.mkdir(parents=True)
+            bulk = root / "bulk"
+            output = root / "output"
+            (bulk / "home" / ".cache").mkdir(parents=True)
+            (output / "tmp").mkdir(parents=True)
+            bulk_rbw = bulk / "home" / ".cache" / "rbw"
+
+            args = SimpleNamespace(bulk=bulk, output=output, bwrap="bwrap", argv=["--", "agent"])
+            with patch.object(storage.Path, "home", return_value=fake_home):
+                cmd = storage.command_namespace(args, ["rbw", "ls"], bulk / "tmp", bulk / "var-tmp")
+                cmd_triples = [cmd[i:i + 3] for i in range(len(cmd) - 2)]
+                self.assertIn(["--bind", str(host_rbw), str(bulk_rbw)], cmd_triples)
+                self.assertNotIn(["--bind", str(host_rbw), str(host_rbw)], cmd_triples)
+                self.assertTrue(bulk_rbw.is_dir())
+
+                with patch.object(storage, "ready"), \
+                        patch.object(storage.os, "execvpe", side_effect=RuntimeError("exec intercepted")) as execute:
+                    with self.assertRaisesRegex(RuntimeError, "exec intercepted"):
+                        storage.session(args)
+                sess_argv = execute.call_args.args[1]
+                sess_triples = [sess_argv[i:i + 3] for i in range(len(sess_argv) - 2)]
+                self.assertIn(["--bind", str(bulk / "home/.cache"), str(fake_home / ".cache")], sess_triples)
+                self.assertIn(["--bind", str(host_rbw), str(host_rbw)], sess_triples)
+                self.assertIn(["--bind", str(host_rbw), str(bulk_rbw)], sess_triples)
+
 
 BWRAP = os.environ.get("AGENT_STORAGE_BWRAP") or shutil.which("bwrap")
 
